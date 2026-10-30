@@ -22,6 +22,7 @@ import { extractTable, replayFill, answerAcrossTabs, isTabsQuestion } from "./sm
 import { compareTabs, isCompareRequest } from "./compare.js";
 import { LimitError } from "./usage.js";
 import { stepFromAction, stepFromFill, finalizeRecipe, findElement, describeStep } from "./recipe.js";
+import { ensureEvents, markEvents, eventsSince } from "./events.js";
 import { parseTabMention, parseCurrentTab, matchTab } from "./tabs.js";
 import { fillForm as fillFormFn } from "./smart.js";
 import { TaskRunner } from "./tasks.js";
@@ -1028,6 +1029,10 @@ export class Controller extends EventEmitter {
   async _runGoalStepInner(g, entry, action) {
     if (action.type === "click_element" || action.type === "press_enter") g.unsavedForm = false;
     const page = this.browser.page;
+    // Listen before the action: the browser reports an alert, a download, a new tab or a refused
+    // request (with the server's own reason) as it happens, and that's the step's real outcome.
+    await ensureEvents(page).catch(() => {});
+    const evMark = page ? markEvents(page) : 0;
     // what the page looks like, to tell whether a step did anything: URL, title and its elements
     // (a menu opening or a "Added to queue" toast changes the elements but not the URL)
     const look = async (p) => `${p.url()}\n${await p.title().catch(() => "")}\n${await evalIn(p, pageSignature, "")}`;
@@ -1042,6 +1047,10 @@ export class Controller extends EventEmitter {
       await new Promise((r) => setTimeout(r, 250));
       unchanged = await same();
     }
+    // what the browser itself reported while the step ran
+    const evs = page ? eventsSince(page, evMark) : [];
+    // a download or a new tab is a real result even though the page in front of us didn't change
+    if (unchanged && evs.some((t) => /download started|opened a new tab/i.test(t))) unchanged = false;
     // a confirmation the page flashed ("Added to queue", "Saved"): the next look may come too late to see it
     let said = [];
     if (ok && after && !after.isClosed()) {
@@ -1069,12 +1078,13 @@ export class Controller extends EventEmitter {
     }
     entry.detail = ok ? clicked.slice(0, 80) || url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 80) : res.detail;
     const title = ok ? await this.browser.page?.title().catch(() => "") : "";
-    g.trace?.add("step", { action: { ...action, page: undefined }, ok, unchanged, url, title, said: said.length ? said : undefined, detail: ok ? undefined : res.detail });
+    g.trace?.add("step", { action: { ...action, page: undefined }, ok, unchanged, url, title, said: said.length ? said : undefined, events: evs.length ? evs : undefined, detail: ok ? undefined : res.detail });
     // on a page with a video, where it is now: shows whether a seek / play / "next video" worked
     const media = ok && after && !after.isClosed() ? await evalIn(after, mediaState, null) : null;
-    const message = `${said.length ? `; the page said: ${said.map((t) => `"${t}"`).join(", ")}` : ""}${media ? `; video: ${stateText(media)}` : ""}`;
-    g.done.push({ description: entry.text, outcome: ok ? (clicked ? `${clicked}; ` : "") + (unchanged ? `done, but the page unchanged (still ${url.slice(0, 120)})${message}` : `done (now at ${url.slice(0, 120)}${title ? ` "${title.slice(0, 80)}"` : ""}${message})`) : `failed: ${res.detail}` });
+    const message = `${said.length ? `; the page said: ${said.map((t) => `"${t}"`).join(", ")}` : ""}${evs.length ? `; ${evs.join("; ")}` : ""}${media ? `; video: ${stateText(media)}` : ""}`;
+    g.done.push({ description: entry.text, outcome: ok ? (clicked ? `${clicked}; ` : "") + (unchanged ? `done, but the page unchanged (still ${url.slice(0, 120)})${message}` : `done (now at ${url.slice(0, 120)}${title ? ` "${title.slice(0, 80)}"` : ""}${message})`) : `failed: ${res.detail}${message}` });
     if (said.length) entry.detail = `${clicked ? `${clicked} · ` : ""}${said[0]}`.slice(0, 100);
+    else if (evs.length) entry.detail = `${clicked ? `${clicked} · ` : ""}${evs[0]}`.slice(0, 100);
     if (unchanged) {
       const key = `${action.type}:${action.label || action.key || action.targetId || ""}`;
       g.noEffect = { key, n: g.noEffect?.key === key ? g.noEffect.n + 1 : 1 };
