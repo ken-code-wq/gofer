@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { installOverlay } from "./overlay.js";
 import { collectElementsInPage, buildSnapshot } from "./snapshot.js";
+import { axSnapshot } from "./axtree.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Runs in every page: tells the server when this tab is the one you're looking at.
@@ -429,7 +430,10 @@ export class BrowserManager {
     page ||= await this.ensurePage();
     try {
       await page.waitForLoadState("domcontentloaded", { timeout: 1500 }).catch(() => {});
-      const data = await page.evaluate(collectElementsInPage);
+      // the browser's own accessibility tree first (see axtree.js); the injected collector is the
+      // fallback for pages DevTools can't describe, or that have almost nothing to act on
+      let data = await axSnapshot(page).catch(() => null);
+      if (!data || data.elements.length < 5) data = await page.evaluate(collectElementsInPage);
       return buildSnapshot(data, { tabs: this.tabInfo() });
     } catch (err) {
       // e.g. navigation in progress; return a minimal snapshot
