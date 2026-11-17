@@ -25,7 +25,7 @@ import { DATA_DIR } from "./store.js";
 
 const TIMEOUT_MS = Number(process.env.BRAIN_TIMEOUT_MS) || 12000; // per attempt; a healthy call takes ~0.5-3 s
 
-export const GEMINI_MODELS = (process.env.BRAIN_MODELS || "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-2.5-flash-lite")
+export const GEMINI_MODELS = (process.env.BRAIN_MODELS || "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-2.5-flash-lite")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
@@ -39,9 +39,9 @@ export const PROVIDERS = {
     env: "GROQ_API_KEY",
     keyUrl: "https://console.groq.com/keys",
     models: () => [
-      { model: "openai/gpt-oss-120b", label: "GPT-OSS 120B", baseURL: GROQ, fast: true, vision: false, json: "json_object", extra: { reasoning_effort: "low" } },
-      { model: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B", baseURL: GROQ, fast: true, vision: true, json: "json_object", extra: { reasoning_effort: "none" } },
-      { model: "openai/gpt-oss-20b", label: "GPT-OSS 20B", baseURL: GROQ, fast: true, vision: false, json: "json_object", extra: { reasoning_effort: "low" } },
+      { model: "openai/gpt-oss-120b", label: "GPT-OSS 120B", baseURL: GROQ, fast: true, vision: false, strength: "strong", json: "json_object", extra: { reasoning_effort: "low" } },
+      { model: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B", baseURL: GROQ, fast: true, vision: true, strength: "normal", json: "json_object", extra: { reasoning_effort: "none" } },
+      { model: "openai/gpt-oss-20b", label: "GPT-OSS 20B", baseURL: GROQ, fast: true, vision: false, strength: "light", json: "json_object", extra: { reasoning_effort: "low" } },
     ],
   },
   gemini: {
@@ -55,7 +55,7 @@ export const PROVIDERS = {
     env: "ZAI_API_KEY",
     keyUrl: "https://z.ai/manage-apikey/apikey-list",
     // GLM 5.3 Flash is a vision model: Z.ai only offers response_format for text models, so JSON is asked for in the prompt.
-    models: () => [{ model: "glm-5.3-flash", label: "GLM 5.3 Flash", baseURL: "https://api.z.ai/api/paas/v4", vision: true, json: "prompt", extra: { thinking: { type: "disabled" } } }],
+    models: () => [{ model: "glm-5.3-flash", label: "GLM 5.3 Flash", baseURL: "https://api.z.ai/api/paas/v4", vision: true, strength: "normal", json: "prompt", extra: { thinking: { type: "disabled" } } }],
   },
   deepseek: {
     label: "DeepSeek",
@@ -117,6 +117,32 @@ export function hasBrain() {
   return allModels().length > 0;
 }
 
+// ── how much muscle a step needs ───────────────────────────────
+
+const STRENGTH = { strong: 0, normal: 1, light: 2 };
+
+/**
+ * "strong" | "normal" | "light". A small model picks the next button on a simple page as well as a
+ * big one, and the free tiers are the scarce thing, so strength is matched to the step rather than
+ * spending the best model on every click. BRAIN_STRONG_MODELS overrides it: a comma-separated list of
+ * model ids or name fragments to treat as strong, or "off" to turn routing off entirely.
+ */
+export function strengthOf(c) {
+  const forced = String(process.env.BRAIN_STRONG_MODELS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (forced.includes("off")) return c.strength || "normal";
+  if (forced.some((f) => c.id.includes(f) || String(c.model).includes(f))) return "strong";
+  if (c.strength) return c.strength;
+  const m = String(c.model || "");
+  if (/-lite$/i.test(m)) return "light";
+  if (/(?:^|[-/])(?:120b|pro|large|max)$|-pro-|-large-/i.test(m)) return "strong";
+  // only Gemini's plain Flash is a big model; other providers call their small one "flash" too
+  if (/^gemini-/.test(m) && /-flash$/i.test(m)) return "strong";
+  return "normal";
+}
+
 // ── the model you picked ("auto" = choose per job) ─────────────
 
 const PREFS = () => path.join(DATA_DIR, "brain.json");
@@ -159,13 +185,26 @@ const backIn = (until) => {
  * (they still get the page text), then the slower ones that read screenshots. Groq's free tier
  * allows few tokens a minute per model, so spreading requests over its models keeps things quick.
  * The picked model, if any, always goes first.
+ *
+ * `hard` is the difference between "click the next button" and "this form has 12 fields and a rule
+ * not to click Autofill": a hard step takes a strong model first and the light ones last, an easy
+ * one the other way round, so the best models are spent where they earn it.
  */
-export function modelsToTry({ images = false } = {}) {
+export function modelsToTry({ images = false, hard = false } = {}) {
   const all0 = allModels();
-  const tier = (c) => (c.fast ? 0 : 2) + (images && !c.vision ? 1 : 0) - (images && c.fast && c.vision ? 1 : 0);
-  let all = all0.map((c, i) => [c, i]).sort((a, b) => tier(a[0]) - tier(b[0]) || a[1] - b[1]).map(([c]) => c);
+  // with a screenshot, a model that can read it comes before one that can't; fast before slow
+  const tier = (c) => (images ? (c.vision ? 0 : 3) : 0) + (c.fast ? 0 : 1);
+  const muscle = (c) => {
+    const s = STRENGTH[strengthOf(c)] ?? 1;
+    return hard ? s : 2 - s;
+  };
+  let all = all0
+    .map((c, i) => [c, i])
+    .sort((a, b) => muscle(a[0]) - muscle(b[0]) || tier(a[0]) - tier(b[0]) || a[1] - b[1])
+    .map(([c]) => c);
+  // a model you picked by hand leads; so does a provider configured with BRAIN_PROVIDER
   const pick = getPreferred();
-  const pinned = all.find((c) => c.id === pick);
+  const pinned = all.find((c) => c.id === (pick !== "auto" ? pick : primaryProvider()?.id));
   if (pinned) all = [pinned, ...all.filter((c) => c !== pinned)];
   const ready = all.filter((c) => !isResting(c.id));
   return ready.length ? ready : all; // everything resting: try them all anyway
@@ -180,6 +219,7 @@ export function listModels() {
     providerId: c.provider,
     vision: Boolean(c.vision),
     fast: Boolean(c.fast),
+    strength: strengthOf(c),
     resting: isResting(c.id) ? `${resting.get(c.id).reason}, back ${backIn(resting.get(c.id).until)}` : null,
   }));
   const missing = Object.entries(PROVIDERS)
@@ -261,18 +301,18 @@ async function callOpenAI(c, { system, text, images, schema, signal }, retryNote
  * @param {{system: string, text: string, images?: Buffer[], schema: object, signal?: AbortSignal}} req
  * @returns {Promise<{data: any, model: string, modelId: string, ms: number, usage: object}>}
  */
-export async function ask(req) {
+export async function ask({ hard = false, ...req }) {
   checkLimit();
-  const r = await askAny(req);
+  const r = await askAny({ ...req, hard });
   const cost = brainCost(r.model, r.usage);
   record({ source: "brain", model: r.model, ...cost });
   return { ...r, costUsd: cost.usd };
 }
 
-async function askAny({ system, text, images = [], schema, signal }) {
+async function askAny({ system, text, images = [], schema, signal, hard = false }) {
   text = String(text).toWellFormed(); // page text cut mid-emoji
   system = String(system).toWellFormed();
-  return tryModels({ images, signal }, async (c) => {
+  return tryModels({ images, signal, hard }, async (c) => {
     const call = c.kind === "gemini" ? callGemini : callOpenAI;
     const r = await call(c, { system, text, images, schema, signal });
     if (r.error) return r;
@@ -296,8 +336,8 @@ async function askAny({ system, text, images = [], schema, signal }) {
  * { status, error, retryAfter } for an HTTP error, or { invalid } for an unusable reply. Busy,
  * rate-limited or broken models rest for a while and the next one takes the request.
  */
-async function tryModels({ images = [], signal }, attempt) {
-  const list = modelsToTry({ images: images.length > 0 });
+async function tryModels({ images = [], signal, hard = false }, attempt) {
+  const list = modelsToTry({ images: images.length > 0, hard });
   if (!list.length) throw new BrainError("No AI model is set up. Add a key (GROQ_API_KEY, GEMINI_API_KEY, …) to .env, or use ⋯ → AI models in the panel.");
   let lastErr = null;
   let quota = false;
@@ -410,12 +450,12 @@ async function callOpenAITools(c, { system, text, images, tools, signal }, retry
  * parameters). Returns { calls: [{ name, args }], text, model, modelLabel, ms }. A model that
  * answers without calling a known tool gets one reminder, then the next model takes over.
  */
-export async function askTools({ system, text, images = [], tools, signal }) {
+export async function askTools({ system, text, images = [], tools, signal, hard = false }) {
   checkLimit();
   text = String(text).toWellFormed();
   system = String(system).toWellFormed();
   const names = new Set(tools.map((t) => t.name));
-  const r = await tryModels({ images, signal }, async (c) => {
+  const r = await tryModels({ images, signal, hard }, async (c) => {
     const call = c.kind === "gemini" ? callGeminiTools : callOpenAITools;
     let r1 = await call(c, { system, text, images, tools, signal });
     if (r1.error) return r1;

@@ -39,24 +39,37 @@ test("provider presets: GLM via Z.ai first, Gemini as fallback; nothing configur
   Object.entries(saved).forEach(([k, v]) => v !== undefined && (process.env[k] = v));
 });
 
-test("several providers: screenshots go to models that read them, text to the fastest; a picked model goes first", () => {
+test("several providers: a simple step gets a light model, a hard one gets the strongest", () => {
   reset();
   process.env.GROQ_API_KEY = "gq";
   process.env.GEMINI_API_KEY = "g";
-  const text = modelsToTry().map((c) => c.id);
-  assert.equal(text[0], "groq:openai/gpt-oss-120b");
-  const seeing = modelsToTry({ images: true });
-  assert.equal(seeing[0].id, "groq:qwen/qwen3.8-27b");
-  // then the other fast (Groq) models, then the slower ones that read screenshots
-  assert.deepEqual(seeing.slice(1, 3).map((c) => c.id), ["groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b"]);
-  assert.ok(seeing.slice(3).every((c) => c.provider === "gemini"));
+  const ids = (o) => o.map((c) => c.id);
+  // an ordinary step: the light models first (that's what the free tiers can afford), strong last
+  const easy = ids(modelsToTry());
+  assert.equal(easy[0], "groq:openai/gpt-oss-20b");
+  assert.equal(easy[1], "gemini:gemini-3.5-flash-lite");
+  assert.equal(easy.at(-1), "gemini:gemini-3.5-flash");
+  // a hard step: the strong models first
+  const hard = ids(modelsToTry({ hard: true }));
+  assert.deepEqual(hard.slice(0, 2), ["groq:openai/gpt-oss-120b", "gemini:gemini-3.5-flash"]);
+  assert.equal(hard[2], "groq:qwen/qwen3.8-27b", "then the middle model");
+  assert.equal(hard.at(-1), "gemini:gemini-2.5-flash-lite", "light models last");
+  // a hard step with a screenshot: the strong model that can actually see the page
+  assert.equal(modelsToTry({ hard: true, images: true })[0].id, "gemini:gemini-3.5-flash");
+  // every model is still tried, once, whichever way the order runs
+  assert.equal(new Set([...easy, ...hard]).size, easy.length);
+  assert.equal(easy.length, 7);
+  // a model you picked still goes first, hard step or not
   assert.equal(setPreferred("gemini:gemini-2.5-flash-lite"), "gemini:gemini-2.5-flash-lite");
   assert.equal(modelsToTry({ images: true })[0].id, "gemini:gemini-2.5-flash-lite");
-  assert.equal(modelsToTry()[0].id, "gemini:gemini-2.5-flash-lite");
+  assert.equal(modelsToTry({ hard: true })[0].id, "gemini:gemini-2.5-flash-lite");
   assert.equal(setPreferred("nope:missing"), "auto");
   const l = listModels();
   assert.ok(l.models.some((m) => m.provider === "Groq" && m.vision));
   assert.ok(l.missing.some((m) => m.env === "ZAI_API_KEY"));
+  // the picker says what each model is for
+  assert.equal(l.models.find((m) => m.label === "GPT-OSS 120B").strength, "strong");
+  assert.equal(l.models.find((m) => m.label === "GPT-OSS 20B").strength, "light");
   reset();
   Object.entries(saved).forEach(([k, v]) => v !== undefined && (process.env[k] = v));
 });
