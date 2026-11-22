@@ -819,6 +819,7 @@ export class Controller extends EventEmitter {
         r = await nextGoalStep(this, g.goal, g.done, note, g.context, {
           items: g.items,
           itemsDone: g.itemsDone,
+          rules,
           // background searches and page reads show up as steps, like browser actions
           onResearch: (res) => {
             if (g.cancelled || res.detail === "already done") return; // a repeat the model was told off for: not news to the user
@@ -841,7 +842,7 @@ export class Controller extends EventEmitter {
         }
         return this._endGoal(g, "failed", String(err.message || err));
       }
-      g.trace?.add("model", { models: r.models || [r.model], ms: r.ms, url: r.snap?.url, note: note || undefined, chose: r.step, calls: r.calls, prompt: r.prompt });
+      g.trace?.add("model", { models: r.models || [r.model], ms: r.ms, url: r.snap?.url, note: note || undefined, hard: r.hard, why: r.why, chose: r.step, calls: r.calls, prompt: r.prompt });
       note = "";
       if (g.cancelled) return;
       g.models = [...new Set([...(g.models || []), ...(r.models || [r.model])])];
@@ -950,6 +951,11 @@ export class Controller extends EventEmitter {
         continue;
       }
       const entry = { text: step.description || action?.label || "fill the form", status: "running" };
+      // a step that needed a strong model says so, and why: the panel shows it on the step
+      if (r.hard) {
+        entry.model = r.model;
+        entry.why = r.why;
+      }
       if (action) entry.record = stepFromAction(action, r.snap, step.risky);
       if (fill !== undefined) {
         // the whole visible form in one step

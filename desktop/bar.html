@@ -196,6 +196,8 @@
   .step { display: grid; grid-template-columns: 16px 1fr; gap: 6px; align-items: start; padding-left: 8px; font-size: 12px; color: var(--text-2); }
   .step .t { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .step small { margin-left: 6px; font-size: 11px; color: var(--text-3); }
+  /* a step that needed a strong model: named, with the reason on hover */
+  .step .muscle { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-style: normal; letter-spacing: .01em; color: var(--text-2); background: var(--hover); white-space: nowrap; }
   .step.running { color: var(--text); }
   .step.pending { color: var(--text-3); }
   .mark { width: 16px; height: 16px; display: grid; place-items: center; color: var(--text-3); }
@@ -863,7 +865,7 @@
       ${im.src ? `<img src="${esc(im.src)}" alt="Screenshot${im.title ? ` of ${esc(im.title)}` : ""}" data-act="shot-open" data-k="${k}" title="Open the full screenshot">` : `<button type="button" class="gone" data-act="shot-open" data-k="${k}">${ICON.image}<span>Screenshot (open the saved file)</span></button>`}
       ${im.path ? `<div class="sacts"><button type="button" data-act="shot-copy" data-k="${k}">${ICON.copy}<span>Copy</span></button><button type="button" data-act="shot-reveal" data-k="${k}">${ICON.image}<span>Show in Finder</span></button></div>` : ""}
     </figure>`).join("")}</div>`;
-    if (showSteps) body += `<ol class="steps">${steps.map((s) => `<li class="step ${s.status}">${mark(s.status)}<span class="t">${esc(s.text)}${s.detail ? `<small>${esc(s.detail)}</small>` : ""}</span></li>`).join("")}</ol>`;
+    if (showSteps) body += `<ol class="steps">${steps.map((s) => `<li class="step ${s.status}">${mark(s.status)}<span class="t">${esc(s.text)}${s.model ? `<em class="muscle" title="${esc(s.why || "")}">↑ ${esc(s.model)}</em>` : ""}${s.detail ? `<small>${esc(s.detail)}</small>` : ""}</span></li>`).join("")}</ol>`;
     if (m.ask) body += `<div class="ask"><p>${esc(m.ask.text)}</p><div class="acts" data-ask></div></div>`;
     if (!running) {
       const info = [];
@@ -1953,11 +1955,12 @@
       } else if (it.kind === "auto") {
         html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}" aria-selected="${models.preferred === "auto"}">
           <span class="lg">${ICON.bolt}</span><span class="t">Auto</span>${check(models.preferred === "auto")}
-          <span class="s">Fastest model for each request; switches when one is busy</span></button>`;
+          <span class="s">Picks per step: a strong model when a step is hard, a light one when it isn't</span></button>`;
       } else if (it.kind === "model") {
         const m = it.m;
         if (prev !== m.providerId) html += `<div class="pk-sep"></div>`;
-        const s = [m.provider, m.vision ? "Reads screenshots" : "Text only", m.fast ? "Fast" : ""].filter(Boolean).join(" · ");
+        const muscle = m.strength === "strong" ? "Strong" : m.strength === "light" ? "Light" : "Standard";
+        const s = [m.provider, muscle, m.vision ? "Reads screenshots" : "Text only", m.fast ? "Fast" : ""].filter(Boolean).join(" · ");
         html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}" aria-selected="${models.preferred === m.id}">
           <span class="lg">${logo(m.providerId)}</span><span class="t">${esc(m.label)}</span>${check(models.preferred === m.id)}
           <span class="s">${esc(s)}${m.resting ? ` · <span class="rest">${esc(capital(m.resting))}</span>` : ""}</span></button>`;

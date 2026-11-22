@@ -738,6 +738,7 @@ export async function verifyGoal(controller, goal, done, context = "", start = n
     text: `${withContext(context)}${withNotes(notesForPrompt({ url: ctx.snap.url, goal }))}Goal: ${goal}\n\n${checklistText(items, itemsDone)}Started on: ${start ? `${start.url} (${start.title})` : "unknown"}\n\nSteps taken:\n${history}\n\nCurrent page:\n${ctx.description}`,
     images: ctx.images,
     schema: VERIFY_SCHEMA,
+    hard: true,
   });
   return r.data;
 }
@@ -754,16 +755,39 @@ export async function goalTabs(browser) {
 const aboutContent = (goal) => /\b(?:say|says|said|talk|talks|talking|mention|mentions|minute|moment|part where|transcript|captions?|summar\w*|quote|explain\w*|discuss\w*)\b/i.test(goal);
 
 /**
+ * Is the next step one only a strong model should take? Returns { hard, why }.
+ *
+ * A small model picks "the next button" as reliably as a big one, and the free tiers are the scarce
+ * thing, so strength is spent where the step is actually difficult: a big form, a step after a
+ * mistake, or a task with rules ("don't click Autofill") where getting it wrong throws work away.
+ */
+export function hardness({ snap = null, done = [], note = "", rules = "" } = {}) {
+  const fields = (snap?.elements || []).filter((e) => ["textbox", "combobox", "select", "checkbox", "radio", "searchbox"].includes(e.role)).length;
+  if (fields >= 8) return { hard: true, why: `a form with ${fields} fields` };
+  if (rules) return { hard: true, why: "the task has something you said not to click" };
+  if (/\bnot complete\b|invalid:|without moving on|page unchanged/i.test(String(note || ""))) {
+    return { hard: true, why: "the last step went wrong" };
+  }
+  const bad = done
+    .filter((d) => !d.research)
+    .slice(-3)
+    .find((d) => /^(?:failed|refused):|page unchanged|no field for/i.test(String(d.outcome || "")));
+  if (bad) return { hard: true, why: `an earlier step failed ("${String(bad.description || "").slice(0, 50)}")` };
+  return { hard: false, why: "" };
+}
+
+/**
  * Ask the brain for the next browser step of a goal. `done` = [{ description, outcome }].
  * The model answers with tool calls (falling back to a JSON step for models that can't). Web
  * searches and page reads happen right here, in the background, and are added to `done`
  * (reported through `onResearch`); this returns once the model picks a browser step or finishes.
  */
-export async function nextGoalStep(controller, goal, done, note = "", context = "", { onResearch, items = [], itemsDone = [] } = {}) {
+export async function nextGoalStep(controller, goal, done, note = "", context = "", { onResearch, items = [], itemsDone = [], rules = "" } = {}) {
   const ctx = await pageContext(controller, { question: goal, video: aboutContent(goal) });
   const tabs = await goalTabs(controller.browser).catch(() => []);
   const tabLines = tabs.map((t) => `  ${t.n}. ${(t.title || "(untitled)").slice(0, 80)} (${t.url.slice(0, 120)})${t.current ? " ← current" : ""}${t.shown ? " (user is looking at this)" : ""}`);
   const notes = siteNotes(controller, ctx.snap.url, goal);
+  const { hard, why } = hardness({ snap: ctx.snap, done, note, rules });
   // a video or audio on the page: the media instructions and tool apply
   const hasMedia = Boolean(await Promise.race([(controller.browser.page?.evaluate(() => Boolean(document.querySelector("video, audio"))) ?? Promise.resolve(false)).catch(() => false), new Promise((r) => setTimeout(() => r(false), 800))]));
   const models = [];
@@ -783,7 +807,7 @@ export async function nextGoalStep(controller, goal, done, note = "", context = 
       system = `${goalSystem(parts)} ${today()}`;
       // tools that can't apply aren't offered either (their descriptions are sent every step too)
       const browserTools = BROWSER_TOOLS.filter((t) => (t.name !== "video_control" || parts.media) && (t.name !== "fill_form" || parts.form));
-      const r = await askTools({ system, text, images: ctx.images, tools: [...browserTools, ...(canResearch ? RESEARCH_TOOLS : []), ...(items.length ? [ITEM_DONE_TOOL] : []), FINISH_TOOL] });
+      const r = await askTools({ system, text, images: ctx.images, tools: [...browserTools, ...(canResearch ? RESEARCH_TOOLS : []), ...(items.length ? [ITEM_DONE_TOOL] : []), FINISH_TOOL], hard });
       models.push(r.modelLabel || r.model);
       ms += r.ms;
       steps = r.calls.map(stepFromCall);
@@ -792,7 +816,7 @@ export async function nextGoalStep(controller, goal, done, note = "", context = 
       if (err instanceof LimitError || err?.name === "AbortError") throw err;
       // no model could do tool calls: the JSON step format
       controller._log?.("debug", `tool calls failed (${err.message || err}); asking for a JSON step`);
-      const r = await ask({ system: system || `${goalSystem({ research: canResearch, followUp: Boolean(context), form: true, media: hasMedia, items: items.length > 0 })} ${today()}`, text, images: ctx.images, schema: STEP_SCHEMA });
+      const r = await ask({ system: system || `${goalSystem({ research: canResearch, followUp: Boolean(context), form: true, media: hasMedia, items: items.length > 0 })} ${today()}`, text, images: ctx.images, schema: STEP_SCHEMA, hard });
       models.push(r.modelLabel || r.model);
       ms += r.ms;
       steps = [r.data];
@@ -800,7 +824,7 @@ export async function nextGoalStep(controller, goal, done, note = "", context = 
     const research = canResearch ? steps.filter(isResearch) : [];
     if (!research.length) {
       const step = steps.find((x) => !isResearch(x)) || { status: "continue", summary: "", description: "", action: { type: "wait" }, risky: false };
-      return { step, snap: ctx.snap, tabs, sites: notes.sites, model: models.at(-1), models, ms, calls, prompt: text };
+      return { step, snap: ctx.snap, tabs, sites: notes.sites, model: models.at(-1), models, ms, calls, prompt: text, hard, why };
     }
     // searches and reads asked for together run together; one already done isn't run again
     const key = (x) => `${x.action.type}:${String(x.action.query || x.action.url || "").toLowerCase().replace(/["'\s]+/g, " ").trim()}`;
@@ -822,6 +846,6 @@ export async function nextGoalStep(controller, goal, done, note = "", context = 
       done.push({ description: res.description, outcome: res.outcome, research: true, key: res.key });
       onResearch?.(res);
     }
-    if (controller.goal?.cancelled) return { step: { status: "continue", action: { type: "wait" } }, snap: ctx.snap, tabs, sites: notes.sites, model: models.at(-1), models, ms };
+    if (controller.goal?.cancelled) return { step: { status: "continue", action: { type: "wait" } }, snap: ctx.snap, tabs, sites: notes.sites, model: models.at(-1), models, ms, hard, why };
   }
 }
