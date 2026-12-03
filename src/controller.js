@@ -23,6 +23,7 @@ import { compareTabs, isCompareRequest } from "./compare.js";
 import { LimitError } from "./usage.js";
 import { stepFromAction, stepFromFill, finalizeRecipe, findElement, describeStep } from "./recipe.js";
 import { ensureEvents, markEvents, eventsSince } from "./events.js";
+import { runCode } from "./codetool.js";
 import { parseTabMention, parseCurrentTab, matchTab } from "./tabs.js";
 import { fillForm as fillFormFn } from "./smart.js";
 import { TaskRunner } from "./tasks.js";
@@ -911,7 +912,7 @@ export class Controller extends EventEmitter {
         this.tasks.needUser(step.summary);
         continue;
       }
-      let { action, fill, error } = toAction(step, r.snap, r.tabs);
+      let { action, fill, code, error } = toAction(step, r.snap, r.tabs);
       // the same click or address again and again (a menu button clicked open and shut): say so, then stop
       // (scrolling, waiting and key presses repeat legitimately)
       const sig = action && !["scroll_down", "scroll_up", "wait_ms", "press_key"].includes(action.type) ? `${action.type}:${action.targetId || action.url || action.text || ""}` : "";
@@ -950,13 +951,39 @@ export class Controller extends EventEmitter {
         note = `Your last choice was invalid: ${error}. Choose again from the element list.`;
         continue;
       }
-      const entry = { text: step.description || action?.label || "fill the form", status: "running" };
+      const entry = { text: step.description || action?.label || (code !== undefined ? "run page steps" : "fill the form"), status: "running" };
       // a step that needed a strong model says so, and why: the panel shows it on the step
       if (r.hard) {
         entry.model = r.model;
         entry.why = r.why;
       }
       if (action) entry.record = stepFromAction(action, r.snap, step.risky);
+      if (code !== undefined) {
+        g.steps.push(entry);
+        this._emitGoal(g, "running");
+        const page = this.browser.page;
+        await ensureEvents(page).catch(() => {});
+        const evMark = page ? markEvents(page) : 0;
+        const r2 = await runCode({ code, browser: this.browser, forbidden: g.forbidden, autoApprove: Boolean(g.autoApprove) });
+        if (g.cancelled) return;
+        const evs = page ? eventsSince(page, evMark) : [];
+        entry.status = r2.ok ? "ok" : "fail";
+        entry.detail = evs.length && r2.ok ? `${r2.detail} · ${evs[0]}`.slice(0, 120) : r2.detail;
+        if (r2.filled) g.unsavedForm = true;
+        if (r2.submitted) g.unsavedForm = false;
+        if (r2.records?.length && g.recipe && !g.replay) g.recipe.push(...r2.records);
+        const outcome = `${r2.outcome}${evs.length ? `; ${evs.join("; ")}` : ""}`;
+        g.trace?.add("code", { code, ok: r2.ok, refused: r2.refused, detail: r2.detail, outcome, events: evs.length ? evs : undefined });
+        (g.sigs ||= []).push(`code|${(r2.notes?.join(",") || code.trim()).slice(0, 80)}`);
+        g.done.push({ description: entry.text, outcome });
+        this._emitGoal(g, "running");
+        if (r2.refused) {
+          if (++g.invalid > 2) return this._endGoal(g, "failed", r2.detail);
+          note = r2.detail;
+        }
+        await this.refreshSnapshot().catch(() => {});
+        continue;
+      }
       if (fill !== undefined) {
         // the whole visible form in one step
         g.steps.push(entry);

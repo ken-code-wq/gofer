@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { matchScore, findElement, nearest, runCode, MAX_CODE_CHARS, MAX_CALLS } from "../../src/codetool.js";
+import { stepFromCall, toAction, goalSystem } from "../../src/smart.js";
 
 const mockBrowser = (elements, { body = "", url = "https://example.com/form" } = {}) => {
   const state = { elements: [...elements], body, url };
@@ -181,4 +182,17 @@ test("sandbox hides Node globals and enforces size, call and syntax limits", asy
   const badSyntax = await runCode({ code: `await fill(`, browser, exec });
   assert.equal(badSyntax.ok, false);
   assert.equal(badSyntax.refused, false);
+});
+
+test("smart.js wires run_code through stepFromCall, toAction, and goalSystem", () => {
+  const step = stepFromCall({ name: "run_code", args: { code: 'await fill("Name", "Acme");', description: "fill name" } });
+  assert.equal(step.status, "continue");
+  assert.equal(step.action.type, "run_code");
+  assert.equal(step.action.code, 'await fill("Name", "Acme");');
+
+  assert.deepEqual(toAction(step, { elements: [] }), { code: 'await fill("Name", "Acme");' });
+  assert.match(toAction({ action: { type: "run_code", code: "   " } }, { elements: [] }).error, /without code/);
+
+  assert.doesNotMatch(goalSystem({ code: false }), /run_code/);
+  assert.match(goalSystem({ code: true }), /run_code/);
 });

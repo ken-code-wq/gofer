@@ -14,6 +14,7 @@ import { toHttpUrl } from "./spans.js";
 import { resolveSecrets } from "./secrets.js";
 import { notesForPrompt } from "./sitenotes.js";
 import { readPage, readingText, citeHint, citeNote, readTabs, tabsText, kindName } from "./pagetext.js";
+import { HELPERS } from "./codetool.js";
 
 // Browser steps (web searches and page reads don't count). There's no fixed limit while a task makes
 // progress: it checks in with you every CHECKPOINT_STEPS steps, stops if it goes round in circles
@@ -367,7 +368,8 @@ const STEP_SCHEMA = {
     action: {
       type: "object",
       properties: {
-        type: { type: "string", enum: ["click", "type", "select", "fill_form", "press_enter", "press_key", "navigate", "new_tab", "switch_tab", "close_tab", "screenshot", "scroll_down", "scroll_up", "go_back", "wait", "web_search", "read_url", "video_control"] },
+        type: { type: "string", enum: ["click", "type", "select", "fill_form", "run_code", "press_enter", "press_key", "navigate", "new_tab", "switch_tab", "close_tab", "screenshot", "scroll_down", "scroll_up", "go_back", "wait", "web_search", "read_url", "video_control"] },
+        code: { type: "string", description: `For run_code: async JS using ${HELPERS}.` },
         op: { type: "string", enum: ["seek_by", "seek_to", "play", "pause", "restart", "speed", "mute", "unmute"], description: "For video_control." },
         seconds: { type: "number", description: "For video_control seek_by (negative = back) / seek_to." },
         rate: { type: "number", description: "For video_control speed." },
@@ -440,11 +442,17 @@ const GOAL_PARTS = {
     "are already done, never redo one, and finish once every item is done. Some steps succeed without changing the URL " +
     "(adding to a queue or list): look for the confirmation the page showed ('the page said: …').",
   form:
-    "When a form is visible, prefer ONE fill_form action with all the values instead of typing field by field. " +
+    "When a form is visible, prefer ONE fill_form or run_code action with all the values instead of typing field by field. " +
     "When asked for dummy, test or sample data, invent realistic, plausible values (names, amounts, dates in the near future, " +
     "valid-looking emails/phones) and pick sensible options from dropdowns. " +
     "Filling a form does NOT save it: afterwards you must click its save/submit button. Checkboxes show [checked] or [not checked]: " +
     "click one only to change it.",
+  code:
+    "For a multi-field form, custom dropdowns, or a short sequence of clicks and fills on the same page, prefer ONE run_code call over many single steps. " +
+    "Inside run_code you only have these async helpers (no page/document/require): " +
+    `${HELPERS}. Match controls by their visible label or text from the element list. Example: ` +
+    'await fill("Item name", "USB-C Cable"); await fill("Selling price", "12.50"); await pick("Category", "Office"); ' +
+    "Code refuses to click Save/Submit/Delete/Discard or anything the user ruled out: fill the page with run_code, then use the click tool for the final submit button.",
   followUp:
     "A conversation is given: the goal is a follow-up. Resolve references like 'them', 'the first 2', 'those' or 'that bill' " +
     "to the items the earlier requests created or touched (named in the conversation), in the order they were created — " +
@@ -462,19 +470,22 @@ const GOAL_PARTS = {
 };
 
 /** The instructions for this step: the core, plus the parts that apply. */
-export function goalSystem({ screenshot = false, media = false, items = false, form = false, followUp = false, research = false } = {}) {
-  const on = { screenshot, media, items, form, followUp, research };
+export function goalSystem({ screenshot = false, media = false, items = false, form = false, code = false, followUp = false, research = false } = {}) {
+  const on = { screenshot, media, items, form, code, followUp, research };
   return [GOAL_CORE, ...Object.keys(GOAL_PARTS).filter((k) => on[k]).map((k) => GOAL_PARTS[k])].join(" ");
 }
 
 /** Which parts apply, from the goal, the page and the conversation. */
 function goalParts({ goal, context, snap, items, canResearch, hasMedia }) {
   const fields = (snap?.elements || []).filter((e) => ["textbox", "combobox", "select", "checkbox", "radio", "searchbox"].includes(e.role)).length;
+  const form = fields >= 2 || /\b(?:fill|form|sign ?up|register|create|add|enter|dummy|sample|test data)\b/i.test(goal);
+  const hasItems = items.length > 0 || mayHaveItems(goal);
   return {
     screenshot: /\b(?:screen\s?shots?|show me|picture|photo)\b/i.test(goal),
     media: hasMedia || /\b(?:video|song|music|audio|play(?:list|ing)?|pause|watch|listen|track|queue|seek|rewind|skip)\b/i.test(goal),
-    items: items.length > 0 || mayHaveItems(goal),
-    form: fields >= 2 || /\b(?:fill|form|sign ?up|register|create|add|enter|dummy|sample|test data)\b/i.test(goal),
+    items: hasItems,
+    form,
+    code: form || hasItems,
     followUp: Boolean(context),
     research: canResearch,
   };
@@ -496,6 +507,12 @@ const BROWSER_TOOLS = [
   tool("type_text", "Type into a field.", { ...EL, text: { type: "string", description: "The text. Copy {{placeholders}} unchanged." }, submit: { type: "boolean", description: "Press Enter afterwards." }, ...RISKY }, ["element_id", "text"]),
   tool("select_option", "Choose an option in a dropdown.", { ...EL, option: { type: "string", description: "The option's label." } }, ["element_id", "option"]),
   tool("fill_form", "Fill every visible form field in one go (doesn't submit).", { values: { type: "string", description: "Every value, e.g. 'vendor Acme Ltd, amount 1250.00, due date 2026-11-15'." } }, ["values"]),
+  tool(
+    "run_code",
+    `Run several page actions in one step using async JS helpers: ${HELPERS}. Refuses submit/save/delete/discard and ruled-out clicks (use click for those).`,
+    { code: { type: "string", description: "Async JS body using the helpers, e.g. await fill('Item name', 'USB Cable'); await pick('Category', 'Office');" } },
+    ["code"],
+  ),
   tool("press_key", "Press a key or shortcut on the page, e.g. 'Shift+N', 'k', 'Space', 'Escape', 'Enter'.", { key: { type: "string" }, ...RISKY }, ["key"]),
   tool("navigate", "Load an address in the current tab.", { url: { type: "string" } }, ["url"]),
   tool("new_tab", "Open a new tab (leaves the user's other tabs alone), optionally loading an address.", { url: { type: "string" } }),
@@ -550,7 +567,7 @@ export function stepFromCall({ name, args = {} }) {
   if (name === "select_option") action.text = a.option;
   else if (name === "fill_form") action.text = a.values;
   else if (a.text != null) action.text = a.text;
-  for (const k of ["url", "tab", "key", "full_page", "submit", "query", "op", "seconds", "rate"]) if (a[k] != null) action[k] = a[k];
+  for (const k of ["url", "tab", "key", "full_page", "submit", "query", "op", "seconds", "rate", "code"]) if (a[k] != null) action[k] = a[k];
   return { status: "continue", summary: "", description: String(a.description || ""), action, risky: Boolean(a.risky) };
 }
 
@@ -602,6 +619,9 @@ export function toAction(step, snap, tabs = []) {
       return { action: { type: "select_option", targetId: a.element_id, text: String(a.text ?? ""), label } };
     case "fill_form":
       return { fill: String(a.text || "") };
+    case "run_code":
+      if (!String(a.code || "").trim()) return { error: "run_code without code" };
+      return { code: String(a.code) };
     case "press_enter":
       return { action: { type: "press_enter", label: "press enter" } };
     case "press_key":
@@ -806,7 +826,7 @@ export async function nextGoalStep(controller, goal, done, note = "", context = 
       const parts = goalParts({ goal, context, snap: ctx.snap, items, canResearch, hasMedia });
       system = `${goalSystem(parts)} ${today()}`;
       // tools that can't apply aren't offered either (their descriptions are sent every step too)
-      const browserTools = BROWSER_TOOLS.filter((t) => (t.name !== "video_control" || parts.media) && (t.name !== "fill_form" || parts.form));
+      const browserTools = BROWSER_TOOLS.filter((t) => (t.name !== "video_control" || parts.media) && (t.name !== "fill_form" || parts.form) && (t.name !== "run_code" || parts.code));
       const r = await askTools({ system, text, images: ctx.images, tools: [...browserTools, ...(canResearch ? RESEARCH_TOOLS : []), ...(items.length ? [ITEM_DONE_TOOL] : []), FINISH_TOOL], hard });
       models.push(r.modelLabel || r.model);
       ms += r.ms;
