@@ -117,6 +117,23 @@ async function freePort(start = 9333) {
   throw new Error("No free port for remote debugging");
 }
 
+/** Port of an already-running separate-profile instance for `profileDir`, if any. */
+async function existingProfilePort(profileDir) {
+  try {
+    const raw = fs.readFileSync(path.join(profileDir, "DevToolsActivePort"), "utf8").trim();
+    const p = Number(raw.split(/\s+/)[0]);
+    if (Number.isFinite(p) && p > 0 && (await debugReady(p, 1500))) return p;
+  } catch {}
+  const r = await run("pgrep", ["-fl", "--", `--user-data-dir=${profileDir}`]);
+  for (const line of r.stdout.split("\n")) {
+    const m = line.match(/--remote-debugging-port=(\d+)/);
+    if (!m) continue;
+    const p = Number(m[1]);
+    if (Number.isFinite(p) && p > 0 && (await debugReady(p, 1500))) return p;
+  }
+  return null;
+}
+
 /**
  * Connect to browser `b`. `prev` is what we remembered last time ({ port, separate }).
  * `allowRestart`: may quit a running instance (only when the user chose this explicitly).
@@ -130,10 +147,14 @@ async function connect(b, { prev = null, allowRestart = false, onProgress = () =
   };
   if (prev?.port && (await remembered())) return { cdpUrl: `http://127.0.0.1:${prev.port}`, port: prev.port, separate: Boolean(prev.separate) };
 
-  const port = await freePort();
   const profileDir = path.join(PROFILE_ROOT, b.id);
   const startSeparate = async () => {
     fs.mkdirSync(profileDir, { recursive: true });
+    // If a Gofer-profile instance of this browser is already open (e.g. from an earlier switch),
+    // reuse its debugging port instead of spawning another window against the same locked profile.
+    const livePort = await existingProfilePort(profileDir);
+    if (livePort) return { cdpUrl: `http://127.0.0.1:${livePort}`, port: livePort, separate: true };
+    const port = await freePort();
     onProgress(`Opening ${b.name} with a separate Gofer profile…`);
     launch(b, [`--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`, "--no-first-run", "--no-default-browser-check"], { newInstance: true });
     if (!(await waitFor(() => debugReady(port), 15000, 400))) throw new Error(`${b.name} didn't accept remote control`);
@@ -141,6 +162,8 @@ async function connect(b, { prev = null, allowRestart = false, onProgress = () =
   };
 
   if (prev?.separate || b.ownProfile) return startSeparate();
+
+  const port = await freePort();
 
   if (await isRunning(b)) {
     if (!allowRestart) throw new Error(`${b.name} is open without remote control. Pick it again in the browser menu to restart it.`);

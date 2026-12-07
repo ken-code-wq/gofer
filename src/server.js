@@ -66,8 +66,7 @@ export function parseArgs(argv) {
 
 export async function startServer(opts = {}) {
   if (!hasApiKey()) {
-    console.error("Missing SUBQ_API_KEY or TYPESAFE_API_KEY. Use ./run.sh or export it first.");
-    process.exit(1);
+    console.warn("No SUBQ_API_KEY or TYPESAFE_API_KEY set: Direct mode needs one, but Chat mode and the panel still work.");
   }
   const browser = new BrowserManager();
   await browser.launch({ headless: opts.headless, cdp: opts.cdp, startUrl: opts.startUrl });

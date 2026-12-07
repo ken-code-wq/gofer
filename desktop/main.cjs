@@ -271,12 +271,9 @@ async function startServer(cdpUrl = null) {
     env.BROWSER_PROFILE_DIR ||= path.join(DATA_DIR, "browser-profile");
     env.PLAYWRIGHT_BROWSERS_PATH ||= path.join(DATA_DIR, "chromium");
   }
-  if (!env.SUBQ_API_KEY && !env.TYPESAFE_API_KEY && !env.JEV_API_KEY) {
-    if (PACKAGED && !fs.existsSync(ENV_FILE)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(ENV_FILE, "# Gofer keys. Fill these in, then reopen the app.\nSUBQ_API_KEY=\nGEMINI_API_KEY=\n");
-    }
-    throw new Error(`No API key. Add SUBQ_API_KEY to ${ENV_FILE}`);
+  if (PACKAGED && !fs.existsSync(ENV_FILE)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(ENV_FILE, "# Gofer keys. Add keys here or from ⋯ → AI models in the panel.\nGROQ_API_KEY=\nGEMINI_API_KEY=\nSUBQ_API_KEY=\n");
   }
   if (PACKAGED && !cdpUrl) await ensureChromium(env);
   // Electron's own binary runs as plain Node here, so no separate Node install is needed.
