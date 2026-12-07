@@ -913,9 +913,12 @@ export class Controller extends EventEmitter {
         continue;
       }
       let { action, fill, code, error } = toAction(step, r.snap, r.tabs);
-      // the same click or address again and again (a menu button clicked open and shut): say so, then stop
-      // (scrolling, waiting and key presses repeat legitimately)
-      const sig = action && !["scroll_down", "scroll_up", "wait_ms", "press_key"].includes(action.type) ? `${action.type}:${action.targetId || action.url || action.text || ""}` : "";
+      // the same click, key toggle or address again and again (a menu button clicked open and shut, or 'k' pressed 3x): say so, then stop
+      // (scrolling, waiting and navigation keys like arrows/Tab repeat legitimately)
+      const repeatKey = action?.type === "press_key" && !/^(?:arrow|page|tab|backspace)/i.test(String(action.key || ""));
+      const sig = action && (!["scroll_down", "scroll_up", "wait_ms", "press_key"].includes(action.type) || repeatKey)
+        ? `${action.type}:${action.targetId || action.url || action.key || action.text || ""}`
+        : "";
       g.repeat = sig && g.repeat?.sig === sig ? { sig, n: g.repeat.n + 1 } : { sig, n: 1 };
       if (g.repeat.n >= 3) {
         g.trace?.add("repeat", { sig, n: g.repeat.n });

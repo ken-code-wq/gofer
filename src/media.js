@@ -69,16 +69,25 @@ const fmt = (sec) => {
   return h ? `${h}:${String(m).padStart(2, "0")}:${r}` : `${m}:${r}`;
 };
 
-/** A video/audio state as words: "1:13 / 10:02, playing". */
+/** A video/audio state as words: "1:13 / 10:02, playing" (notes YouTube pre-roll ads too). */
 export const stateText = (st) =>
-  st ? `${fmt(st.time)} / ${fmt(st.duration)}, ${st.paused ? "paused" : "playing"}${st.rate !== 1 ? `, ${st.rate}x` : ""}${st.muted ? ", muted" : ""}` : "";
+  st
+    ? `${fmt(st.time)} / ${fmt(st.duration)}, ${st.paused ? "paused" : "playing"}${st.rate !== 1 ? `, ${st.rate}x` : ""}${st.muted ? ", muted" : ""}${st.ad ? (st.skip ? " (ad — Skip button visible)" : " (ad playing)") : ""}`
+    : "";
 
 /** Runs in the page: the main media element's state, or null. */
 export function mediaState() {
   const els = [...document.querySelectorAll("video, audio")].filter((m) => Number.isFinite(m.duration) && m.duration > 0);
   const area = (m) => (m.tagName === "VIDEO" ? m.getBoundingClientRect().width * m.getBoundingClientRect().height : 1);
   const m = els.filter((x) => !x.paused)[0] || els.sort((a, b) => area(b) - area(a))[0];
-  return m ? { time: m.currentTime, duration: m.duration, paused: m.paused, rate: m.playbackRate, muted: m.muted } : null;
+  if (!m) return null;
+  const ad = Boolean(document.querySelector(".ad-showing, .ytp-ad-player-overlay, .ytp-ad-player-overlay-layout"));
+  const skip = ad && [...document.querySelectorAll(".ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern")].some((b) => {
+    const r = b.getBoundingClientRect();
+    const s = getComputedStyle(b);
+    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none";
+  });
+  return { time: m.currentTime, duration: m.duration, paused: m.paused, rate: m.playbackRate, muted: m.muted, ...(ad ? { ad: true, skip } : {}) };
 }
 
 /** Runs in the page: apply the actions to the main media element. */

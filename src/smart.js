@@ -435,7 +435,8 @@ const GOAL_PARTS = {
     "and tells you where the video is afterwards. Each step on a page with a video reports its state ('video: 1:13 / 10:02, " +
     "playing'), so you can see whether it worked. Keyboard shortcuts (press_key) are often the most reliable control for " +
     "everything else on media sites; site notes list a site's shortcuts. Each extra 'next' skips another item, so stop once " +
-    "it's done. Don't press play/pause unless asked; a video that just opened is already playing.",
+    "it's done. Don't press play/pause unless asked; a video that just opened is already playing. " +
+    "If a pre-roll ad is playing ('ad playing' or 'ad — Skip button visible'), click the Skip button when available (or wait a few seconds for it to appear or end) before finishing; never click an ad's sponsor link.",
   items:
     "When the goal covers several items (three people, several videos, a list of bills), do them one after another and keep " +
     "count: name the item in each step's description (e.g. 'Kevin Hart: add to queue'), check the steps taken to see which items " +
@@ -748,7 +749,7 @@ export async function verifyGoal(controller, goal, done, context = "", start = n
       "and the steps actually taken. Counts matter: if the goal asks for N items, all N must be done and visible. " +
       "If the goal is to move on to another item (the next video, the next page, a different result), the current page must " +
       "be a different one than where it started; the same URL and title means it is NOT done. " +
-      "A filled but unsaved form is not done. If the goal needs no browser action at all (a greeting, thanks, a question answered " +
+      "A filled but unsaved form is not done. If the video is still showing a pre-roll ad ('ad playing' / 'ad — Skip button visible'), it is NOT complete yet: skip or wait out the ad. If the goal needs no browser action at all (a greeting, thanks, a question answered " +
       "from knowledge), it is complete. If the goal is to find out or identify something, it is complete when the web searches or " +
       "page reads in the steps found the answer, even if the page doesn't show it. " +
       "Some results don't stay on screen (a video added to a queue, an item added to a list on another page, a message sent): " +
