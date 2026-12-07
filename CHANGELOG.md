@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Live browser events (`src/events.js`).** Each tab carries a DevTools event listener for dialogs (alerts and confirms with their message text), downloads, popups/new tabs, navigations, uncaught page errors, and failed 4xx/5xx responses with the server's error message. Step outcomes include these events directly so the model knows what happened instead of guessing from an unchanged URL.
+- **Accessibility-tree page perception (`src/axtree.js`).** The element list now comes from Chrome's `Accessibility.getFullAXTree` combined with `DOMSnapshot` geometry instead of injecting a collector script into the page, keeping real screen-reader roles and names and working on sites that block in-page scripts. Falls back to the injected collector if DevTools cannot describe the page.
+- **Smart model routing (`src/brain.js`, `src/smart.js`).** Models carry a strength rating (`strong`, `normal`, `light`). Auto sends hard steps — forms with 8+ fields, steps after a mistake, tasks with ruled-out clicks, and the final completion check — to strong models first (such as GPT-OSS 120B and Gemini 3.5 Flash) and saves light models for ordinary steps. Hard steps show which model handled them and why on hover in the panel, and `BRAIN_STRONG_MODELS` lets you customize or disable routing.
+- **Sandboxed code tool (`src/codetool.js`).** For multi-field forms, custom dropdowns, and multi-action sequences on the same page, the agent can run short async JS using `fill`, `click`, `pick`, `waitFor`, `text`, `scrollTo`, and `log` in a single step. Runs inside a clean VM context with no Node or DOM access, and enforces the same safety rules before any click: ruled-out clicks, discard buttons, and save/submit/delete buttons are refused so the click tool can ask first.
+
 ## 0.6.1 — 2026-10-21
 
 ### Fixed

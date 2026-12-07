@@ -63,8 +63,8 @@ The panel has two modes (<kbd>Tab</kbd> switches):
 | **Video** | "go back 10 seconds and play", "pause", "speed 1.5x". In Direct mode they act on the page's video at once, with no AI; in Chat the agent does it, knowing the conversation. |
 | **Site notes** | Short per-site know-how, learned after tasks or taught ("remember that on workbook bills are under sales"). |
 | **Voice** | Hold <kbd>⌥ Option</kbd> or click the mic and speak. Replies to spoken requests are read aloud. |
-| **Several AI providers** | Groq, Gemini, Z.ai, DeepSeek and OpenRouter. **Auto** routes each request to the fastest suitable model and moves on when one is rate-limited. |
-| **Forms** | `fill the form with …` is a task: the agent fills text fields, dropdowns, dates and checkboxes, and submits only if you ask (and only after **Allow**). |
+| **Several AI providers** | Groq, Gemini, Z.ai, DeepSeek and OpenRouter. **Auto** routes each step by difficulty — strong models for big forms, errors and ruled-out clicks, light models for routine clicks — and moves on when one is rate-limited. |
+| **Forms** | `fill the form with …` is a task: the agent fills text fields, dropdowns, dates and checkboxes (batching fields in one `run_code` step when helpful), and submits only if you ask (and only after **Allow**). |
 | **Safe by default** | Anything that saves, pays, sends or deletes asks **Allow / Stop / Allow the rest**. Passwords live in the macOS Keychain as `{{name}}` and never reach a model. |
 | **Saved requests** | Save a finished request and run it again with no AI, changing its values (`new-bill Globex, 99`). |
 
@@ -239,6 +239,7 @@ server — the UI never sees your keys.
 | `ZAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY` | the same (optional) | GLM 5.3 Flash, DeepSeek, any OpenRouter model (`OPENROUTER_MODEL`) |
 | `BRAIN_PROVIDER` + `BRAIN_API_KEY` | optional | the older single-provider setting (`zai`, `deepseek`, `openrouter`, `groq`, `custom`), tried first |
 | `BRAIN_MODEL`, `BRAIN_BASE_URL`, `BRAIN_VISION` | optional | override a preset / point `custom` at any OpenAI-compatible API |
+| `BRAIN_STRONG_MODELS` | optional | comma-separated model ids/fragments treated as strong for hard steps, or `off` to disable difficulty routing |
 | `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY` | optional | better web search for the agent ([Tavily](https://app.tavily.com), [Brave Search API](https://api-dashboard.search.brave.com)); without them it uses Brave's public results, then Gemini / Groq search |
 | `CDP_URL` | optional | attach to a browser you started with `--remote-debugging-port` |
 | `PORT` | optional | local server port (default `8787`, bound to `127.0.0.1`) |
@@ -281,10 +282,12 @@ See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 
 Single commands are decided by a *decision model* answering a dozen typed questions at once (intent,
 target element, "is it complete?", "is it destructive?") with probabilities; code turns those into an
-action or a "which one?" prompt. Tasks, questions and forms go to a fast generative model with the page's elements
-(open menus and dialogs first), text and, when it helps, a screenshot. The model picks its next step with
-native tool calls (click, type, press a key, open a tab, search the web, tick off a checklist item, finish),
-and code checks whether each step changed the page before the next one. Details: **[docs/how-it-works.md](docs/how-it-works.md)**.
+action or a "which one?" prompt. Tasks, questions and forms go to a generative model with the page's elements
+from Chrome's Accessibility tree (open menus and dialogs first), live browser events (dialogs, downloads,
+errors), page text and, when it helps, a screenshot. Auto sends hard steps to stronger models and routine
+steps to lighter ones. The model picks its next step with native tool calls (click, type, press a key,
+`run_code` for batched form/dropdown steps behind the safety wrapper, open a tab, search the web, tick off a
+checklist item, finish), and code checks whether each step changed the page before the next one. Details: **[docs/how-it-works.md](docs/how-it-works.md)**.
 
 ```
 src/        server, controller, decision policy, goals/questions/forms (smart.js), model clients
