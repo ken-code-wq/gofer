@@ -61,12 +61,17 @@ export const PROVIDERS = {
     label: "DeepSeek",
     env: "DEEPSEEK_API_KEY",
     keyUrl: "https://platform.deepseek.com/api_keys",
-    models: () => [{ model: "deepseek-chat", label: "DeepSeek", baseURL: "https://api.deepseek.com", vision: false, json: "json_object" }],
+    baseURL: "https://api.deepseek.com",
+    models: () => [
+      { model: "deepseek-chat", label: "DeepSeek Chat", baseURL: "https://api.deepseek.com", vision: false, strength: "normal", json: "json_object" },
+      { model: "deepseek-reasoner", label: "DeepSeek Reasoner", baseURL: "https://api.deepseek.com", vision: false, strength: "strong", json: "json_object" },
+    ],
   },
   openrouter: {
     label: "OpenRouter",
     env: "OPENROUTER_API_KEY",
     keyUrl: "https://openrouter.ai/settings/keys",
+    baseURL: "https://openrouter.ai/api/v1",
     models: () => {
       const m = process.env.OPENROUTER_MODEL || "z-ai/glm-5.3-flash";
       return [{ model: m, label: m.split("/").pop(), baseURL: "https://openrouter.ai/api/v1", vision: process.env.OPENROUTER_VISION ? process.env.OPENROUTER_VISION === "1" : true, json: "json_schema" }];
@@ -96,11 +101,12 @@ export function primaryProvider() {
   return { kind: "openai", provider: name, name, id: `${name}:${model}`, label: model, baseURL, model, key, vision, json: process.env.BRAIN_JSON || p.json, extra: p.extra || {} };
 }
 
-/** Every model there's a key for, in Auto order. */
+/** Every model there's a key for, in Auto order (built-ins + user-added custom models). */
 export function allModels() {
   const out = [];
   const p = primaryProvider();
   if (p) out.push(p);
+  const custom = loadPrefs().customModels || [];
   for (const [name, prov] of Object.entries(PROVIDERS)) {
     const key = process.env[prov.env];
     if (!key) continue;
@@ -109,8 +115,45 @@ export function allModels() {
       if (out.some((c) => c.id === id)) continue;
       out.push({ kind: "openai", extra: {}, ...m, provider: name, id, key });
     }
+    for (const cm of custom.filter((x) => x.provider === name && x.model)) {
+      const id = `${name}:${cm.model}`;
+      if (out.some((c) => c.id === id)) continue;
+      const base = providerDefaults(name, cm.model);
+      out.push({ ...base, ...cm, provider: name, id, key, custom: true });
+    }
   }
   return out;
+}
+
+function providerDefaults(name, model) {
+  if (name === "gemini") {
+    return { kind: "gemini", model, label: prettyModelLabel(model), vision: true, extra: {} };
+  }
+  const baseURLs = {
+    groq: GROQ,
+    zai: "https://api.z.ai/api/paas/v4",
+    deepseek: "https://api.deepseek.com",
+    openrouter: "https://openrouter.ai/api/v1",
+  };
+  return {
+    kind: "openai",
+    model,
+    label: prettyModelLabel(model),
+    baseURL: baseURLs[name] || "",
+    fast: name === "groq",
+    vision: name === "openrouter" || /vision|vl|gemini|claude|gpt-4o|gpt-5|glm-/i.test(model),
+    json: name === "zai" ? "prompt" : name === "openrouter" ? "json_schema" : "json_object",
+    extra: {},
+  };
+}
+
+function prettyModelLabel(model) {
+  const short = String(model || "").split("/").pop();
+  return short
+    .replace(/^gemini-/, "Gemini ")
+    .replace(/-flash-lite$/i, " Flash-Lite")
+    .replace(/-flash$/i, " Flash")
+    .replace(/-pro$/i, " Pro");
 }
 
 export function hasBrain() {
@@ -143,27 +186,128 @@ export function strengthOf(c) {
   return "normal";
 }
 
-// ── the model you picked ("auto" = choose per job) ─────────────
+// ── the model you picked ("auto" = choose per job) & custom models ─────────────
 
 const PREFS = () => path.join(DATA_DIR, "brain.json");
-let preferred = null;
-export function getPreferred() {
-  if (preferred === null) {
-    try {
-      preferred = JSON.parse(fs.readFileSync(PREFS(), "utf8")).preferred || "auto";
-    } catch {
-      preferred = "auto";
-    }
+let prefsCache = null;
+function loadPrefs() {
+  if (prefsCache) return prefsCache;
+  try {
+    const d = JSON.parse(fs.readFileSync(PREFS(), "utf8"));
+    prefsCache = { preferred: d.preferred || "auto", customModels: Array.isArray(d.customModels) ? d.customModels : [] };
+  } catch {
+    prefsCache = { preferred: "auto", customModels: [] };
   }
-  return preferred;
+  return prefsCache;
 }
-export function setPreferred(id) {
-  preferred = id && id !== "auto" && allModels().some((c) => c.id === id) ? id : "auto";
+function savePrefs(next) {
+  prefsCache = next;
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(PREFS(), JSON.stringify({ preferred }));
+    fs.writeFileSync(PREFS(), JSON.stringify(next, null, 2));
   } catch {}
-  return preferred;
+}
+export function getPreferred() {
+  return loadPrefs().preferred || "auto";
+}
+export function setPreferred(id) {
+  const p = loadPrefs();
+  const next = id && id !== "auto" && allModels().some((c) => c.id === id) ? id : "auto";
+  savePrefs({ ...p, preferred: next });
+  return next;
+}
+
+/** Add a model from a provider's catalog (or a custom model ID) so it appears in the picker and Auto. */
+export function addCustomModel({ provider, model, label = "", vision, strength } = {}) {
+  const prov = String(provider || "").trim();
+  const mod = String(model || "").trim();
+  if (!PROVIDERS[prov] || !mod) throw new Error("Choose a valid provider and model ID");
+  const p = loadPrefs();
+  const id = `${prov}:${mod}`;
+  if (!allModels().some((c) => c.id === id)) {
+    const entry = { provider: prov, model: mod, label: String(label || "").trim() || prettyModelLabel(mod) };
+    if (typeof vision === "boolean") entry.vision = vision;
+    if (["strong", "normal", "light"].includes(strength)) entry.strength = strength;
+    savePrefs({ ...p, customModels: [...p.customModels.filter((x) => !(x.provider === prov && x.model === mod)), entry] });
+  }
+  return id;
+}
+
+/** Remove a user-added model from the picker (switches back to Auto if it was selected). */
+export function removeCustomModel(id) {
+  const p = loadPrefs();
+  const nextCustom = p.customModels.filter((x) => `${x.provider}:${x.model}` !== id);
+  const nextPreferred = p.preferred === id ? "auto" : p.preferred;
+  savePrefs({ preferred: nextPreferred, customModels: nextCustom });
+  return nextPreferred;
+}
+
+const catalogCache = new Map(); // provider -> { at, models }
+const CATALOG_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Fetch the live list of models available on a configured provider's API (cached for 10 min).
+ * Returns [{ model, label, vision, strength, added }].
+ */
+export async function fetchProviderModels(provider, { refresh = false } = {}) {
+  const prov = PROVIDERS[provider];
+  if (!prov) throw new Error(`Unknown provider "${provider}"`);
+  const key = process.env[prov.env];
+  if (!key) throw new Error(`No API key configured for ${prov.label}`);
+
+  const cached = !refresh && catalogCache.get(provider);
+  let raw = cached && Date.now() - cached.at < CATALOG_TTL_MS ? cached.models : null;
+
+  if (!raw) {
+    if (provider === "gemini") {
+      const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {
+        headers: { "x-goog-api-key": key },
+        signal: AbortSignal.timeout(10000),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error?.message || `Gemini returned HTTP ${res.status}`);
+      raw = (d.models || [])
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+        .map((m) => String(m.name || "").replace(/^models\//, ""))
+        .filter((id) => /^gemini-/i.test(id) && !/embedding|imagen|tts|audio|live|aqa|robotics|computer-use/i.test(id))
+        .map((model) => ({ model, label: prettyModelLabel(model), vision: true }));
+    } else {
+      const baseURLs = {
+        groq: GROQ,
+        zai: "https://api.z.ai/api/paas/v4",
+        deepseek: "https://api.deepseek.com",
+        openrouter: "https://openrouter.ai/api/v1",
+      };
+      const url = `${baseURLs[provider]}/models`;
+      const res = await fetch(url, {
+        headers: { authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error?.message || d.message || `${prov.label} returned HTTP ${res.status}`);
+      raw = (d.data || [])
+        .map((m) => {
+          const model = String(m.id || "").trim();
+          const mods = m.architecture?.input_modalities || [];
+          const vision = Array.isArray(mods) && mods.length ? mods.includes("image") : providerDefaults(provider, model).vision;
+          return { model, label: String(m.name || "").trim() || prettyModelLabel(model), vision };
+        })
+        .filter((m) => m.model && !/whisper|tts|guard|embed|moderation|audio|image-gen|dall-e|flux|stable-diffusion/i.test(m.model));
+    }
+    // Always include the built-in models for this provider even if the endpoint omitted any.
+    for (const m of prov.models()) {
+      if (!raw.some((x) => x.model === m.model)) raw.unshift({ model: m.model, label: m.label || prettyModelLabel(m.model), vision: Boolean(m.vision) });
+    }
+    catalogCache.set(provider, { at: Date.now(), models: raw });
+  }
+
+  const existingIds = new Set(allModels().map((c) => c.id));
+  return raw.map((m) => ({
+    ...m,
+    id: `${provider}:${m.model}`,
+    strength: strengthOf({ id: `${provider}:${m.model}`, model: m.model }),
+    added: existingIds.has(`${provider}:${m.model}`),
+  }));
 }
 
 // ── resting models: rate limited, timed out, failing ────────────
@@ -214,18 +358,23 @@ export function modelsToTry({ images = false, hard = false } = {}) {
 export function listModels() {
   const models = allModels().map((c) => ({
     id: c.id,
+    model: c.model,
     label: c.label || c.model,
     provider: PROVIDERS[c.provider]?.label || c.provider,
     providerId: c.provider,
     vision: Boolean(c.vision),
     fast: Boolean(c.fast),
+    custom: Boolean(c.custom),
     strength: strengthOf(c),
     resting: isResting(c.id) ? `${resting.get(c.id).reason}, back ${backIn(resting.get(c.id).until)}` : null,
   }));
+  const configured = Object.entries(PROVIDERS)
+    .filter(([, p]) => Boolean(process.env[p.env]))
+    .map(([name, p]) => ({ name, label: p.label }));
   const missing = Object.entries(PROVIDERS)
     .filter(([, p]) => !process.env[p.env])
     .map(([name, p]) => ({ name, label: p.label, env: p.env, keyUrl: p.keyUrl }));
-  return { preferred: getPreferred(), models, missing, last: lastModel };
+  return { preferred: getPreferred(), models, configured, missing, last: lastModel };
 }
 
 let lastModel = null;

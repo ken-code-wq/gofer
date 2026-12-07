@@ -102,3 +102,33 @@ test("tool calls: an odd 400 from one model hands the request to the next; tool 
     Object.entries(saved).forEach(([k, v]) => v !== undefined && (process.env[k] = v));
   }
 });
+
+test("custom models and live provider catalog discovery", async () => {
+  const { addCustomModel, removeCustomModel, fetchProviderModels, listModels, setPreferred } = await import("../../src/brain.js");
+  const saved = { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY };
+  process.env.DEEPSEEK_API_KEY = "sk-test";
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /api\.deepseek\.com\/models/);
+    return new Response(JSON.stringify({ data: [{ id: "deepseek-chat" }, { id: "deepseek-v4.1-flash" }] }), { status: 200 });
+  };
+  try {
+    const catalog = await fetchProviderModels("deepseek", { refresh: true });
+    assert.ok(catalog.some((m) => m.model === "deepseek-v4.1-flash"));
+    assert.ok(catalog.some((m) => m.model === "deepseek-chat" && m.added === true));
+
+    const id = addCustomModel({ provider: "deepseek", model: "deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash", strength: "strong" });
+    assert.equal(id, "deepseek:deepseek-v4.1-flash");
+    setPreferred(id);
+    assert.equal(listModels().preferred, id);
+    assert.ok(listModels().models.some((m) => m.id === id && m.custom === true));
+
+    removeCustomModel(id);
+    assert.equal(listModels().preferred, "auto");
+    assert.ok(!listModels().models.some((m) => m.id === id));
+  } finally {
+    globalThis.fetch = realFetch;
+    if (saved.DEEPSEEK_API_KEY === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = saved.DEEPSEEK_API_KEY;
+  }
+});

@@ -1366,6 +1366,14 @@
         break;
       case "usage": usage = payload; renderSpend(); break;
       case "models": models = payload; renderModel(); renderVoice(); break;
+      case "models:catalog":
+        if (picker?.kind === "catalog" && picker.provider === payload.provider) {
+          picker.loading = false;
+          picker.models = payload.models || [];
+          picker.error = payload.error || null;
+          renderPicker();
+        }
+        break;
       case "utility":
         if (current) {
           if (payload.image) attachImages(current, [payload]);
@@ -1943,10 +1951,24 @@
         { kind: "profile-new", id: "__new" },
       ];
     }
+    if (picker?.kind === "catalog") {
+      const q = String(picker.query || "").trim().toLowerCase();
+      const filtered = (picker.models || [])
+        .filter((m) => !q || m.model.toLowerCase().includes(q) || (m.label || "").toLowerCase().includes(q))
+        .slice(0, 60);
+      const exact = q && (picker.models || []).some((m) => m.model.toLowerCase() === q);
+      return [
+        { kind: "catalog-back", id: "__back" },
+        ...(q && !exact ? [{ kind: "catalog-custom", id: `custom:${q}`, model: String(picker.query || "").trim() }] : []),
+        ...filtered.map((m) => ({ kind: "catalog-model", id: m.id, m })),
+      ];
+    }
     if (!models) return [];
+    const configured = models.configured || [];
     return [
       { kind: "auto", id: "auto" },
       ...models.models.map((m) => ({ kind: "model", id: m.id, m })),
+      ...configured.map((p) => ({ kind: "browse", id: `browse:${p.name}`, p })),
       ...(models.missing || []).map((p) => ({ kind: "add", id: `add:${p.name}`, p })),
       { kind: "copy-setup", id: "__copy_setup" },
     ];
@@ -1988,6 +2010,12 @@
     let html = "", prev = null, i = 0;
     if (picker.kind === "browser") html += `<div class="pk-head">Browser to control</div>`;
     if (picker.kind === "profile") html += `<div class="pk-head">${esc(picker.browser.name)} — Choose a profile</div>`;
+    if (picker.kind === "catalog") {
+      html += `<div class="pk-head">${esc(picker.label)} — All models</div>`;
+      html += `<div class="pk-form"><input class="field" id="pk-cat-q" type="text" value="${esc(picker.query || "")}" placeholder="Search or type any model ID (e.g. deepseek-v4.1-flash)…" aria-label="Search models" autocomplete="off" spellcheck="false" /></div>`;
+      if (picker.loading) html += `<div class="pk-head" style="text-transform:none;font-weight:400">Loading models from ${esc(picker.label)}…</div>`;
+      else if (picker.error) html += `<div class="pk-head" style="text-transform:none;font-weight:400;color:var(--err,#e5534b)">${esc(picker.error)} — you can still type a model ID above</div>`;
+    }
     for (const it of items) {
       const on = i === picker.sel ? " on" : "";
       if (it.kind === "browser") {
@@ -2034,13 +2062,36 @@
         html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}" aria-selected="${models.preferred === "auto"}">
           <span class="lg">${ICON.bolt}</span><span class="t">Auto</span>${check(models.preferred === "auto")}
           <span class="s">Picks per step: a strong model when a step is hard, a light one when it isn't</span></button>`;
+      } else if (it.kind === "catalog-back") {
+        html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}">
+          <span class="lg">←</span><span class="t">All models</span><span class="ck"></span>
+          <span class="s">Back to the model list</span></button>`;
+      } else if (it.kind === "catalog-custom") {
+        html += `<button type="button" class="pk-row add${on}" role="option" data-i="${i}">
+          <span class="lg">${ICON.plus}</span><span class="t">Use "${esc(it.model)}"</span><span class="ck"></span>
+          <span class="s">Add this custom model ID to ${esc(picker.label)} and select it</span></button>`;
+      } else if (it.kind === "catalog-model") {
+        const m = it.m;
+        const muscle = m.strength === "strong" ? "Strong" : m.strength === "light" ? "Light" : "Standard";
+        const s = [m.model, muscle, m.vision ? "Reads screenshots" : "Text only"].filter(Boolean).join(" · ");
+        html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}" aria-selected="${models?.preferred === m.id}">
+          <span class="lg">${logo(picker.provider)}</span><span class="t">${esc(m.label)}</span>${check(m.added)}
+          <span class="s">${esc(s)}</span></button>`;
+      } else if (it.kind === "browse") {
+        const p = it.p;
+        if (prev !== "browse") html += `<div class="pk-sep"></div><div class="pk-head">Browse more models</div>`;
+        html += `<button type="button" class="pk-row add${on}" role="option" data-i="${i}">
+          <span class="lg">${logo(p.name)}</span><span class="t">More ${esc(p.label)} models…</span><span class="ck">→</span>
+          <span class="s">Fetch live models or type any model ID</span></button>`;
+        prev = "browse";
       } else if (it.kind === "model") {
         const m = it.m;
         if (prev !== m.providerId) html += `<div class="pk-sep"></div>`;
         const muscle = m.strength === "strong" ? "Strong" : m.strength === "light" ? "Light" : "Standard";
         const s = [m.provider, muscle, m.vision ? "Reads screenshots" : "Text only", m.fast ? "Fast" : ""].filter(Boolean).join(" · ");
+        const rm = m.custom ? `<span class="ck" data-rm="${esc(m.id)}" title="Remove from list" style="cursor:pointer;opacity:.7">×</span>` : check(models.preferred === m.id);
         html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}" aria-selected="${models.preferred === m.id}">
-          <span class="lg">${logo(m.providerId)}</span><span class="t">${esc(m.label)}</span>${check(models.preferred === m.id)}
+          <span class="lg">${logo(m.providerId)}</span><span class="t">${esc(m.label)}</span>${models.preferred === m.id && m.custom ? `${check(true)}${rm}` : rm}
           <span class="s">${esc(s)}${m.resting ? ` · <span class="rest">${esc(capital(m.resting))}</span>` : ""}</span></button>`;
         prev = m.providerId;
       } else {
@@ -2064,6 +2115,31 @@
     box.hidden = false;
     veil();
     if (!picker.adding && !picker.creating) box.querySelector(".pk-row.on")?.scrollIntoView({ block: "nearest" });
+    const catQ = $("pk-cat-q");
+    if (catQ) {
+      catQ.focus();
+      catQ.setSelectionRange(catQ.value.length, catQ.value.length);
+      catQ.oninput = () => {
+        picker.query = catQ.value;
+        picker.sel = pickerItems().length > 1 ? 1 : 0;
+        renderPicker();
+      };
+      catQ.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const idx = pickerItems().length > 1 ? Math.max(1, picker.sel) : 0;
+          choosePicker(idx);
+        } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const n = pickerItems().length;
+          picker.sel = (picker.sel + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+          renderPicker();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          openPicker();
+        }
+      };
+    }
     const pf = $("pk-prof-form");
     if (pf) {
       pf.onsubmit = (e) => {
@@ -2154,6 +2230,35 @@
       copyAgentSetupPrompt();
       return;
     }
+    if (it.kind === "browse") {
+      picker = { kind: "catalog", provider: it.p.name, label: it.p.label, query: "", loading: true, models: [], error: null, sel: 0 };
+      send({ type: "models:catalog", provider: it.p.name });
+      renderPicker();
+      return;
+    }
+    if (it.kind === "catalog-back") {
+      openPicker();
+      return;
+    }
+    if (it.kind === "catalog-custom") {
+      send({ type: "models:add", provider: picker.provider, model: it.model, pick: true });
+      closePicker();
+      setStatus(`Added and selected ${it.model}.`, "ok");
+      return;
+    }
+    if (it.kind === "catalog-model") {
+      const m = it.m;
+      if (m.added) {
+        send({ type: "models:pick", id: m.id });
+        models.preferred = m.id;
+        renderModel();
+      } else {
+        send({ type: "models:add", provider: picker.provider, model: m.model, label: m.label, vision: m.vision, strength: m.strength, pick: true });
+      }
+      closePicker();
+      setStatus(`Selected ${m.label}.`, "ok");
+      return;
+    }
     if (it.kind === "add") {
       picker.sel = i;
       picker.adding = picker.adding === it.p.name ? null : it.p.name;
@@ -2176,6 +2281,12 @@
     for (const r of $("picker").querySelectorAll(".pk-row")) r.classList.toggle("on", r === row);
   });
   $("picker").addEventListener("click", (e) => {
+    const rm = e.target.closest("[data-rm]");
+    if (rm) {
+      e.stopPropagation();
+      send({ type: "models:remove", id: rm.dataset.rm });
+      return;
+    }
     const row = e.target.closest(".pk-row");
     if (row) choosePicker(Number(row.dataset.i));
   });

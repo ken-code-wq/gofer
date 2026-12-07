@@ -18,7 +18,7 @@ import { listCommands, saveCommand, deleteCommand } from "./store.js";
 import { listSecrets, setSecret, deleteSecret } from "./secrets.js";
 import { deleteChat } from "./memory.js";
 import { listSites, addNote, deleteNote, siteKey, siteNoteEvents } from "./sitenotes.js";
-import { listModels as brainModels, setPreferred, PROVIDERS } from "./brain.js";
+import { listModels as brainModels, setPreferred, addCustomModel, removeCustomModel, fetchProviderModels, PROVIDERS } from "./brain.js";
 import { SEARCH_KEYS, missingSearchKeys } from "./websearch.js";
 
 // the model picker also offers keys for better web search
@@ -172,6 +172,36 @@ export async function startServer(opts = {}) {
           break;
         case "models:pick":
           setPreferred(String(msg.id || "auto"));
+          broadcast("models", listModels());
+          break;
+        case "models:catalog": {
+          const provider = String(msg.provider || "");
+          try {
+            const catalog = await fetchProviderModels(provider, { refresh: Boolean(msg.refresh) });
+            reply("models:catalog", { provider, models: catalog });
+          } catch (err) {
+            reply("models:catalog", { provider, models: [], error: String(err.message || err) });
+          }
+          break;
+        }
+        case "models:add": {
+          try {
+            const id = addCustomModel({
+              provider: msg.provider,
+              model: msg.model,
+              label: msg.label,
+              vision: typeof msg.vision === "boolean" ? msg.vision : undefined,
+              strength: msg.strength,
+            });
+            if (msg.pick !== false) setPreferred(id);
+            broadcast("models", listModels());
+          } catch (err) {
+            reply("store-error", String(err.message || err));
+          }
+          break;
+        }
+        case "models:remove":
+          removeCustomModel(String(msg.id || ""));
           broadcast("models", listModels());
           break;
         case "provider:key": {
