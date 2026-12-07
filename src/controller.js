@@ -33,6 +33,37 @@ import { parseMedia, runMedia, mediaState, stateText } from "./media.js";
 import { forbiddenClicks, isForbidden, forbidNote, DISCARDS } from "./forbid.js";
 import { botCheckInPage, classifyBlock, noteBlocked, blockedSites, isBlocked, namedIn, blockNote, blockedHint } from "./blocked.js";
 
+/** Short action kind for step icons in the UI. */
+function actionKind(action) {
+  switch (action?.type) {
+    case "click_element": return "click";
+    case "type_into_field": return "type";
+    case "select_option": return "select";
+    case "navigate_url": return "navigate";
+    case "open_new_tab": return "new_tab";
+    case "switch_tab": return "switch_tab";
+    case "close_tab": return "close_tab";
+    case "press_key":
+    case "press_enter": return "key";
+    case "scroll_down":
+    case "scroll_up": return "scroll";
+    case "go_back":
+    case "go_forward":
+    case "reload": return "back";
+    case "wait_ms":
+    case "wait_load":
+    case "wait_text":
+    case "wait_text_gone":
+    case "wait_url": return "wait";
+    case "assert_text":
+    case "assert_no_text":
+    case "assert_url": return "check";
+    case "take_screenshot": return "screenshot";
+    case "media": return "media";
+    default: return "click";
+  }
+}
+
 /**
  * Runs in the page: a short fingerprint of what's on screen (visible buttons, links, menu items,
  * dialogs, alerts and toasts), so a step that only opens a menu or shows a toast still counts as a change.
@@ -714,7 +745,7 @@ export class Controller extends EventEmitter {
     const val = (x) => (x.slot ? g.values[x.slot] ?? x.value : x.value);
     while (!g.cancelled && g.i < steps.length) {
       const s = steps[g.i++];
-      const entry = { text: describeStep(s, g.values), status: "running" };
+      const entry = { text: describeStep(s, g.values), kind: s.kind || "click", status: "running" };
       g.steps.push(entry);
       this._emitGoal(g, "running");
       if (s.kind === "fill") {
@@ -825,7 +856,7 @@ export class Controller extends EventEmitter {
           onResearch: (res) => {
             if (g.cancelled || res.detail === "already done") return; // a repeat the model was told off for: not news to the user
             g.trace?.add("research", { description: res.description, ok: res.ok, outcome: res.outcome });
-            g.steps.push({ text: res.description, status: res.ok ? "ok" : "fail", detail: res.detail?.slice(0, 80) });
+            g.steps.push({ text: res.description, kind: res.description?.startsWith("read ") ? "read" : "search", status: res.ok ? "ok" : "fail", detail: res.detail?.slice(0, 80) });
             this._emitGoal(g, "running");
           },
         });
@@ -868,7 +899,7 @@ export class Controller extends EventEmitter {
         }
         // asked for a screenshot but the model never took one: take it now, of where it finished
         if (/\bscreen\s?shots?\b/i.test(g.goal) && !g.images?.length) {
-          const entry = { text: "take a screenshot", status: "running" };
+          const entry = { text: "take a screenshot", kind: "screenshot", status: "running" };
           g.steps.push(entry);
           this._emitGoal(g, "running");
           await this._runGoalStep(g, entry, { type: "take_screenshot", fullPage: /\b(?:full|whole|entire)\b/i.test(g.goal), label: "screenshot" });
@@ -885,7 +916,7 @@ export class Controller extends EventEmitter {
       if (step.status === "impossible") {
         // models sometimes claim they can't take screenshots; the app can, so do it instead of failing
         if (/\bscreen\s?shots?\b/i.test(g.goal) && !g.images?.length) {
-          const entry = { text: "take a screenshot", status: "running" };
+          const entry = { text: "take a screenshot", kind: "screenshot", status: "running" };
           g.steps.push(entry);
           this._emitGoal(g, "running");
           await this._runGoalStep(g, entry, { type: "take_screenshot", fullPage: /\b(?:full|whole|entire)\b/i.test(g.goal), label: "screenshot" });
@@ -899,7 +930,7 @@ export class Controller extends EventEmitter {
         if (item && !g.itemsDone.includes(item)) {
           g.itemsDone.push(item);
           g.tickedAt = (g.sigs || []).length - 1; // progress: the loop check starts over
-          g.steps.push({ text: `done: ${item}`, status: "ok" });
+          g.steps.push({ text: `done: ${item}`, kind: "item_done", status: "ok" });
           this._emitGoal(g, "running");
         }
         g.trace?.add("item_done", { item: step.item, matched: item || null, done: [...g.itemsDone] });
@@ -941,7 +972,7 @@ export class Controller extends EventEmitter {
       const no = !error && isForbidden(picked, g.forbidden);
       if (no) {
         g.trace?.add("forbidden", { element: picked.id, text: picked.text, rule: no });
-        g.steps.push({ text: step.description || `click ${picked.text}`, status: "fail", detail: `refused: you said not to click "${no}"` });
+        g.steps.push({ text: step.description || `click ${picked.text}`, kind: "blocked", status: "fail", detail: `refused: you said not to click "${no}"` });
         this._emitGoal(g, "running");
         if (++g.invalid > 2) return this._endGoal(g, "failed", `the model kept trying to click "${picked.text}", which you said not to click`);
         note = `Refused: the user said not to click "${no}", and ${picked.id} is ${picked.role} "${picked.text}". Never click it; fill the fields yourself.`;
@@ -954,7 +985,8 @@ export class Controller extends EventEmitter {
         note = `Your last choice was invalid: ${error}. Choose again from the element list.`;
         continue;
       }
-      const entry = { text: step.description || action?.label || (code !== undefined ? "run page steps" : "fill the form"), status: "running" };
+      const kind = code !== undefined ? "code" : fill !== undefined ? "fill" : actionKind(action);
+      const entry = { text: step.description || action?.label || (code !== undefined ? "run page steps" : "fill the form"), kind, status: "running" };
       // a step that needed a strong model says so, and why: the panel shows it on the step
       if (r.hard) {
         entry.model = r.model;
@@ -1040,7 +1072,7 @@ export class Controller extends EventEmitter {
       noteBlocked(b.site, b.kind);
       this._log("warn", `${b.site} showed a bot check (${b.kind}${b.said ? `: "${b.said}"` : ""}); skipping it for a few hours`);
       g.trace?.add("bot-check", b);
-      g.steps.push({ text: `${b.site} blocked automated browsing`, status: "fail", detail: b.said?.slice(0, 80) });
+      g.steps.push({ text: `${b.site} blocked automated browsing`, kind: "blocked", status: "fail", detail: b.said?.slice(0, 80) });
       this._emitGoal(g, "running");
     }
     return blockNote(b);

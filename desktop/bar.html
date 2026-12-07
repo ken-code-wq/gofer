@@ -192,14 +192,59 @@
   .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
   .working .now { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  .steps { margin: 8px 0 2px; display: flex; flex-direction: column; gap: 3px; padding-left: 2px; border-left: 2px solid var(--hair); }
-  .step { display: grid; grid-template-columns: 16px 1fr; gap: 6px; align-items: start; padding-left: 8px; font-size: 12px; color: var(--text-2); }
-  .step .t { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .step small { margin-left: 6px; font-size: 11px; color: var(--text-3); }
+  /* Chain-of-Thought reasoning trace (shadcn / AI Elements style) */
+  .trace {
+    margin: 8px 0 4px; padding: 8px 10px; border-radius: 10px; align-self: stretch;
+    background: color-mix(in srgb, var(--sunken) 78%, transparent);
+    box-shadow: inset 0 0 0 1px var(--hair);
+  }
+  .steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+  .step {
+    position: relative; display: grid; grid-template-columns: 22px 1fr; gap: 8px;
+    align-items: start; padding: 4px 0; font-size: 12px; color: var(--text-2);
+  }
+  .step:first-child { padding-top: 1px; }
+  .step:last-child { padding-bottom: 1px; }
+  /* vertical connector rail between consecutive step icon nodes */
+  .step:not(:last-child)::before {
+    content: ""; position: absolute; left: 10.5px; top: 25px; bottom: -3px;
+    width: 1px; background: var(--hair);
+  }
+  .snode {
+    position: relative; z-index: 1; width: 22px; height: 22px; border-radius: 7px;
+    display: grid; place-items: center; color: var(--text-2);
+    background: var(--raised); box-shadow: inset 0 0 0 1px var(--hair);
+    transition: background .15s var(--ease), color .15s var(--ease), box-shadow .15s var(--ease);
+  }
+  .snode svg { width: 12.5px; height: 12.5px; }
+  .step.ok .snode { color: var(--text-2); }
+  .step.ok .snode::after {
+    content: ""; position: absolute; right: -2px; bottom: -2px; width: 6px; height: 6px;
+    border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 1.5px var(--sunken);
+  }
+  .step.fail .snode { color: var(--err); background: color-mix(in srgb, var(--err) 12%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--err) 35%, transparent); }
+  .step.awaiting .snode { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 38%, transparent); }
+  .step.running .snode { color: var(--accent-fill, var(--accent)); background: color-mix(in srgb, var(--accent) 12%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+  .step.running .snode .spin { width: 12px; height: 12px; }
+  .step.pending .snode { opacity: .55; }
+  .sbody { min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 2px; }
+  .shead { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 1.35; }
+  .stitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text); }
+  .step.ok .stitle { font-weight: 450; color: var(--text-2); }
+  .step.fail .stitle { color: var(--err); }
+  .step.pending .stitle { color: var(--text-3); }
+  .step.running .stitle {
+    background: linear-gradient(90deg, var(--text) 0%, var(--text-3) 50%, var(--text) 100%);
+    background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+    animation: shimmer 1.8s linear infinite;
+  }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+  .smeta {
+    font-size: 11px; color: var(--text-3); line-height: 1.3;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   /* a step that needed a strong model: named, with the reason on hover */
-  .step .muscle { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-style: normal; letter-spacing: .01em; color: var(--text-2); background: var(--hover); white-space: nowrap; }
-  .step.running { color: var(--text); }
-  .step.pending { color: var(--text-3); }
+  .step .muscle { flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: .01em; color: var(--text-2); background: var(--hover); white-space: nowrap; box-shadow: inset 0 0 0 1px var(--hair); }
   .mark { width: 16px; height: 16px; display: grid; place-items: center; color: var(--text-3); }
   .mark svg { width: 12px; height: 12px; }
   .mark.ok { color: var(--ok); } .mark.fail { color: var(--err); } .mark.awaiting { color: var(--warn); }
@@ -790,6 +835,69 @@
       ? `<span class="mark" title="Running"><span class="spin"></span></span>`
       : `<span class="mark ${status}" title="${LABEL[status] || ""}">${MARK[status] ? ICON[MARK[status]] : ""}<span class="sr">${LABEL[status] || ""}</span></span>`;
 
+  // Lucide-style 24x24 stroke icons for every browser action in the reasoning trace
+  const lucide = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const STEP_ICON = {
+    click: lucide('<path d="M4 4l7.07 17 2.51-7.39L21 11.07z"/><path d="M13 13l6 6"/>'),
+    type: lucide('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8"/>'),
+    fill: lucide('<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6M9 16h4"/>'),
+    code: lucide('<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'),
+    navigate: lucide('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
+    new_tab: lucide('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'),
+    switch_tab: lucide('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 4v5"/>'),
+    close_tab: lucide('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 10l4 4M14 10l-4 4"/>'),
+    select: lucide('<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>'),
+    key: lucide('<path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/>'),
+    scroll: lucide('<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>'),
+    back: lucide('<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>'),
+    wait: lucide('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/>'),
+    check: lucide('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>'),
+    screenshot: lucide('<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>'),
+    media: lucide('<polygon points="6 4 20 12 6 20 6 4"/>'),
+    search: lucide('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
+    read: lucide('<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>'),
+    item_done: lucide('<circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/>'),
+    blocked: lucide('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/>'),
+    awaiting: lucide('<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>'),
+  };
+  const STEP_KIND_LABEL = {
+    click: "Click", type: "Type", fill: "Fill form", code: "Run code", navigate: "Open page",
+    new_tab: "New tab", switch_tab: "Switch tab", close_tab: "Close tab", select: "Select option",
+    key: "Key press", scroll: "Scroll", back: "Go back", wait: "Wait", check: "Check",
+    screenshot: "Screenshot", media: "Media", search: "Search", read: "Read page",
+    item_done: "Completed item", blocked: "Blocked / Refused", awaiting: "Needs approval",
+  };
+  function inferStepKind(s) {
+    if (s.kind && STEP_ICON[s.kind]) return s.kind;
+    const t = `${s.text || ""} ${s.detail || ""}`.toLowerCase();
+    if (/refused:|blocked automated/.test(t)) return "blocked";
+    if (/^done:\s/.test(s.text || "")) return "item_done";
+    if (/\bscreenshot\b/.test(t)) return "screenshot";
+    if (/\b(?:search the web|search youtube|search for|google search)\b/.test(t)) return "search";
+    if (/^read\s/.test(s.text || "")) return "read";
+    if (/\b(?:new tab|open .* in a new tab)\b/.test(t)) return "new_tab";
+    if (/\bswitch.*tab\b/.test(t)) return "switch_tab";
+    if (/\bclose.*tab\b/.test(t)) return "close_tab";
+    if (/\b(?:check|verify|inspect|confirm state)\b/.test(t)) return "check";
+    if (/\b(?:fill|form)\b/.test(t)) return "fill";
+    if (/\b(?:run page steps|ran the code)\b/.test(t)) return "code";
+    if (/\b(?:type|enter text|typing)\b/.test(t)) return "type";
+    if (/\b(?:select|choose|pick|dropdown)\b/.test(t)) return "select";
+    if (/\b(?:press |hit enter|press enter)\b/.test(t)) return "key";
+    if (/\b(?:scroll)\b/.test(t)) return "scroll";
+    if (/\b(?:go back|navigate back)\b/.test(t)) return "back";
+    if (/\b(?:wait|pause \d)\b/.test(t)) return "wait";
+    if (/\b(?:video|play the video|pause the video|mute|unmute|seek)\b/.test(t)) return "media";
+    if (/^(?:open|go to|visit|load|navigate)\b/.test((s.text || "").toLowerCase())) return "navigate";
+    return "click";
+  }
+  function stepNodeHTML(s) {
+    const kind = s.status === "awaiting" ? "awaiting" : inferStepKind(s);
+    const title = `${STEP_KIND_LABEL[kind] || "Step"} · ${LABEL[s.status] || ""}`;
+    if (s.status === "running") return `<span class="snode" title="${esc(title)}"><span class="spin"></span></span>`;
+    return `<span class="snode" title="${esc(title)}">${STEP_ICON[kind] || STEP_ICON.click}</span>`;
+  }
+
   function render(jump = false) {
     persist();
     const box = $("chat");
@@ -865,7 +973,7 @@
       ${im.src ? `<img src="${esc(im.src)}" alt="Screenshot${im.title ? ` of ${esc(im.title)}` : ""}" data-act="shot-open" data-k="${k}" title="Open the full screenshot">` : `<button type="button" class="gone" data-act="shot-open" data-k="${k}">${ICON.image}<span>Screenshot (open the saved file)</span></button>`}
       ${im.path ? `<div class="sacts"><button type="button" data-act="shot-copy" data-k="${k}">${ICON.copy}<span>Copy</span></button><button type="button" data-act="shot-reveal" data-k="${k}">${ICON.image}<span>Show in Finder</span></button></div>` : ""}
     </figure>`).join("")}</div>`;
-    if (showSteps) body += `<ol class="steps">${steps.map((s) => `<li class="step ${s.status}">${mark(s.status)}<span class="t">${esc(s.text)}${s.model ? `<em class="muscle" title="${esc(s.why || "")}">↑ ${esc(s.model)}</em>` : ""}${s.detail ? `<small>${esc(s.detail)}</small>` : ""}</span></li>`).join("")}</ol>`;
+    if (showSteps) body += `<div class="trace"><ol class="steps">${steps.map((s) => `<li class="step ${s.status}">${stepNodeHTML(s)}<div class="sbody"><div class="shead"><span class="stitle" title="${esc(s.text)}">${esc(s.text)}</span>${s.model ? `<em class="muscle" title="${esc(s.why || "")}">↑ ${esc(s.model)}</em>` : ""}</div>${s.detail ? `<div class="smeta" title="${esc(s.detail)}">${esc(s.detail)}</div>` : ""}</div></li>`).join("")}</ol></div>`;
     if (m.ask) body += `<div class="ask"><p>${esc(m.ask.text)}</p><div class="acts" data-ask></div></div>`;
     if (!running) {
       const info = [];
