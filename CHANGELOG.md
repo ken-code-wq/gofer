@@ -1,12 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-07
 
 ### Added
 - **Live browser events (`src/events.js`).** Each tab carries a DevTools event listener for dialogs (alerts and confirms with their message text), downloads, popups/new tabs, navigations, uncaught page errors, and failed 4xx/5xx responses with the server's error message. Step outcomes include these events directly so the model knows what happened instead of guessing from an unchanged URL.
 - **Accessibility-tree page perception (`src/axtree.js`).** The element list now comes from Chrome's `Accessibility.getFullAXTree` combined with `DOMSnapshot` geometry instead of injecting a collector script into the page, keeping real screen-reader roles and names and working on sites that block in-page scripts. Falls back to the injected collector if DevTools cannot describe the page.
 - **Smart model routing (`src/brain.js`, `src/smart.js`).** Models carry a strength rating (`strong`, `normal`, `light`). Auto sends hard steps — forms with 8+ fields, steps after a mistake, tasks with ruled-out clicks, and the final completion check — to strong models first (such as GPT-OSS 120B and Gemini 3.5 Flash) and saves light models for ordinary steps. Hard steps show which model handled them and why on hover in the panel, and `BRAIN_STRONG_MODELS` lets you customize or disable routing.
 - **Sandboxed code tool (`src/codetool.js`).** For multi-field forms, custom dropdowns, and multi-action sequences on the same page, the agent can run short async JS using `fill`, `click`, `pick`, `waitFor`, `text`, `scrollTo`, and `log` in a single step. Runs inside a clean VM context with no Node or DOM access, and enforces the same safety rules before any click: ruled-out clicks, discard buttons, and save/submit/delete buttons are refused so the click tool can ask first.
+- **Live provider model browser & custom model IDs (`src/brain.js`, `desktop/bar.html`).** Browse every configured provider's live `/models` catalog right in the model picker (Google Gemini, DeepSeek, Groq, OpenRouter, Z.ai), search models, or type any custom model ID (e.g. `deepseek-v4.1-flash`) to add and select it immediately.
+- **Chrome / Edge profile picker (`desktop/browsers.cjs`, `desktop/bar.html`).** Pick an existing Gofer profile, copy a real Chrome/Chrome Beta/Edge profile (bookmarks, extensions & sign-ins) asynchronously with APFS copy-on-write, or create a new blank profile.
+- **Agent `.env` setup helper (`scripts/setup-env.mjs`).** Safely inspect or set API keys without printing secrets, plus a **Copy setup prompt for an AI agent** button in the panel.
+- **YouTube pre-roll ad detection (`src/media.js`, `src/smart.js`).** Reports when a pre-roll ad is playing (and whether Skip is visible) so the agent skips or waits out ads before finishing.
+
+### Fixed
+- Switching to a separate-profile browser (Chrome / Chrome Beta / Edge) now reuses its live CDP port instead of spawning duplicate windows.
+- Gofer no longer refuses to start when `SUBQ_API_KEY` isn't set, so Chat mode and the in-panel key picker work out of the box.
+- Repeated key-toggle loops (like pressing `k` 3+ times in a row) are now caught by the repeat detector.
 
 ## 0.6.1 — 2026-10-21
 
