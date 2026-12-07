@@ -367,6 +367,7 @@ const STEP_SCHEMA = {
       description: "When done/impossible: your reply to the user, in first person, one or two short friendly sentences saying what you did (naming the specific result, e.g. the song or item) or why it can't be done. When need_user: one short sentence telling the user what to do (e.g. 'Please sign in to GitHub, then hand back.'). Otherwise: what you see.",
     },
     description: { type: "string", description: "The next step in a few words, e.g. 'click Approve on PR-105'." },
+    remember: { type: "string", description: "Optional short note to carry to later steps (e.g. an OTP code, price, or value read on this tab before switching tabs)." },
     action: {
       type: "object",
       properties: {
@@ -416,6 +417,7 @@ const GOAL_CORE =
   "(switch_tab with its number) or close the current tab (close_tab) whenever the goal calls for it. Opening a new tab " +
   "leaves the user's other tabs untouched, so prefer it when asked for a new tab. " +
   "If site notes are given, they are tips learned on earlier visits to that site: follow them when they fit, but trust the current page. " +
+  "Each turn only shows the CURRENT tab: before switching tabs or leaving a page after reading something you'll need (an OTP/login code, price, order number, or text), put it in the tool's 'remember' field so it stays in your Notes on the next step. " +
   "If an action didn't change the page (the step says 'page unchanged'), don't repeat it: try a different control, " +
   "a shortcut or a direct link. " +
   "Stop as soon as the goal is achieved and return 'done': never take extra steps 'to make sure'. If the goal is achieved, return status 'done' " +
@@ -498,7 +500,10 @@ function goalParts({ goal, context, snap, items, canResearch, hasMedia }) {
 
 // ── the goal agent's tools (native tool calls; STEP_SCHEMA is the JSON fallback) ─────────
 
-const DESC = { description: { type: "string", description: "The step in a few words, e.g. 'click Approve on PR-105'." } };
+const DESC = {
+  description: { type: "string", description: "The step in a few words, e.g. 'click Approve on PR-105'." },
+  remember: { type: "string", description: "Optional short note to carry to later steps (e.g. a code, price, or value you read on this tab before switching tabs)." },
+};
 const RISKY = { risky: { type: "boolean", description: "True if it submits, pays, sends, deletes or otherwise can't be undone." } };
 const EL = { element_id: { type: "string", description: "Id from the element list." } };
 const tool = (name, description, properties = {}, required = []) => ({
@@ -598,7 +603,8 @@ export function stepFromCall({ name, args = {} }) {
     if (a.values != null) action.values = a.values;
   } else if (a.text != null) action.text = a.text;
   for (const k of ["url", "tab", "key", "full_page", "submit", "query", "op", "seconds", "rate", "code"]) if (a[k] != null) action[k] = a[k];
-  return { status: "continue", summary: "", description: String(a.description || ""), action, risky: Boolean(a.risky) };
+  const remember = String(a.remember || "").trim();
+  return { status: "continue", summary: "", description: String(a.description || ""), ...(remember ? { remember } : {}), action, risky: Boolean(a.risky) };
 }
 
 const isResearch = (step) => ["web_search", "read_url"].includes(step?.action?.type);
@@ -835,7 +841,7 @@ export function hardness({ snap = null, done = [], note = "", rules = "" } = {})
  * searches and page reads happen right here, in the background, and are added to `done`
  * (reported through `onResearch`); this returns once the model picks a browser step or finishes.
  */
-export async function nextGoalStep(controller, goal, done, note = "", context = "", { onResearch, items = [], itemsDone = [], rules = "" } = {}) {
+export async function nextGoalStep(controller, goal, done, note = "", context = "", { onResearch, items = [], itemsDone = [], rules = "", scratch = [] } = {}) {
   const ctx = await pageContext(controller, { question: goal, video: aboutContent(goal) });
   const tabs = await goalTabs(controller.browser).catch(() => []);
   const tabLines = tabs.map((t) => `  ${t.n}. ${(t.title || "(untitled)").slice(0, 80)} (${t.url.slice(0, 120)})${t.current ? " ← current" : ""}${t.shown ? " (user is looking at this)" : ""}`);
@@ -852,8 +858,9 @@ export async function nextGoalStep(controller, goal, done, note = "", context = 
     const wasted = done.filter((d) => d.research && d.outcome.startsWith("already done")).length;
     const canResearch = researched < MAX_RESEARCH && round < 4 && wasted < 2;
     const flowsText = savedFlowsPrompt();
+    const scratchText = scratch?.length ? `Notes you saved earlier in this task:\n${scratch.map((s) => `  - ${s}`).join("\n")}\n\n` : "";
     const limitNote = canResearch ? "" : "\nNote: no more web searches or page reads for this goal; act on the page or finish.\n";
-    const text = `${withContext(context)}${withNotes(notes)}${flowsText}Goal: ${goal}\n\n${checklistText(items, itemsDone)}${items.length ? "\n" : ""}Steps taken so far:\n${historyText(done)}\n${note ? `\nNote: ${note}\n` : ""}${limitNote}\nOpen tabs:\n${tabLines.join("\n") || "  (only this one)"}\n\nCurrent page:\n${ctx.description}`;
+    const text = `${withContext(context)}${withNotes(notes)}${flowsText}${scratchText}Goal: ${goal}\n\n${checklistText(items, itemsDone)}${items.length ? "\n" : ""}Steps taken so far:\n${historyText(done)}\n${note ? `\nNote: ${note}\n` : ""}${limitNote}\nOpen tabs:\n${tabLines.join("\n") || "  (only this one)"}\n\nCurrent page:\n${ctx.description}`;
     let steps;
     let calls;
     try {

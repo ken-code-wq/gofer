@@ -870,6 +870,7 @@ export class Controller extends EventEmitter {
           items: g.items,
           itemsDone: g.itemsDone,
           rules,
+          scratch: g.scratch || [],
           // background searches and page reads show up as steps, like browser actions
           onResearch: (res) => {
             if (g.cancelled || res.detail === "already done") return; // a repeat the model was told off for: not news to the user
@@ -898,6 +899,14 @@ export class Controller extends EventEmitter {
       g.models = [...new Set([...(g.models || []), ...(r.models || [r.model])])];
       (g.sites ||= new Set()).add(siteKey(r.snap?.url || ""));
       const { step } = r;
+      if (step.remember) {
+        const memo = String(step.remember).trim().slice(0, 240);
+        if (memo && !(g.scratch ||= []).includes(memo)) {
+          g.scratch.push(memo);
+          if (g.scratch.length > 15) g.scratch.shift();
+          g.trace?.add("remember", { text: memo });
+        }
+      }
       if (step.action?.text) (g.typed ||= []).push(String(step.action.text));
       if (step.status === "done" && g.unsavedForm && (g.unsavedChecks = (g.unsavedChecks || 0) + 1) <= 2) {
         // it filled a form and never saved it: not done yet
