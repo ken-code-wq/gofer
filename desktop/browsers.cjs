@@ -12,16 +12,17 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 
+const APP_SUPPORT = path.join(os.homedir(), "Library", "Application Support");
 // ownProfile: Chrome 136+ (and Edge) never allow remote control of the main profile, so these open
 // a separate instance straight away instead of pointlessly restarting your main window.
 const KNOWN = [
-  { id: "chrome", name: "Google Chrome", app: "Google Chrome.app", ownProfile: true },
-  { id: "chrome-beta", name: "Google Chrome Beta", app: "Google Chrome Beta.app", ownProfile: true },
-  { id: "chrome-canary", name: "Google Chrome Canary", app: "Google Chrome Canary.app", ownProfile: true },
+  { id: "chrome", name: "Google Chrome", app: "Google Chrome.app", ownProfile: true, userDataDir: path.join(APP_SUPPORT, "Google", "Chrome") },
+  { id: "chrome-beta", name: "Google Chrome Beta", app: "Google Chrome Beta.app", ownProfile: true, userDataDir: path.join(APP_SUPPORT, "Google", "Chrome Beta") },
+  { id: "chrome-canary", name: "Google Chrome Canary", app: "Google Chrome Canary.app", ownProfile: true, userDataDir: path.join(APP_SUPPORT, "Google", "Chrome Canary") },
   { id: "arc", name: "Arc", app: "Arc.app" },
   { id: "dia", name: "Dia", app: "Dia.app" },
   { id: "brave", name: "Brave", app: "Brave Browser.app" },
-  { id: "edge", name: "Microsoft Edge", app: "Microsoft Edge.app", ownProfile: true },
+  { id: "edge", name: "Microsoft Edge", app: "Microsoft Edge.app", ownProfile: true, userDataDir: path.join(APP_SUPPORT, "Microsoft Edge") },
   { id: "vivaldi", name: "Vivaldi", app: "Vivaldi.app" },
   { id: "opera", name: "Opera", app: "Opera.app" },
   { id: "comet", name: "Comet", app: "Comet.app" },
@@ -29,6 +30,100 @@ const KNOWN = [
 ];
 
 const PROFILE_ROOT = path.join(os.homedir(), ".gofer", "profiles");
+const SKIP_COPY = new Set([
+  "Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache",
+  "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "Crashpad", "CacheStorage",
+  "SingletonLock", "SingletonSocket", "SingletonCookie", "LOCK", "Lockfile",
+]);
+const slugOf = (s) =>
+  String(s || "profile")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32) || "profile";
+
+/** Existing Gofer profiles + native Chrome/Edge profiles on this Mac. */
+function listProfiles(b) {
+  const gofer = [];
+  const legacyDir = path.join(PROFILE_ROOT, b.id);
+  if (fs.existsSync(legacyDir)) {
+    gofer.push({ id: "default", name: "Gofer profile", dir: legacyDir, source: null });
+  }
+  const prefix = `${b.id}--`;
+  if (fs.existsSync(PROFILE_ROOT)) {
+    for (const entry of fs.readdirSync(PROFILE_ROOT, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
+      const slug = entry.name.slice(prefix.length);
+      const dir = path.join(PROFILE_ROOT, entry.name);
+      let meta = {};
+      try { meta = JSON.parse(fs.readFileSync(path.join(dir, "gofer-profile.json"), "utf8")); } catch {}
+      gofer.push({ id: slug, name: meta.name || slug, dir, source: meta.source || null });
+    }
+  }
+  const native = [];
+  if (b.userDataDir) {
+    try {
+      const state = JSON.parse(fs.readFileSync(path.join(b.userDataDir, "Local State"), "utf8"));
+      const cache = state?.profile?.info_cache || {};
+      for (const [dirName, info] of Object.entries(cache)) {
+        if (!fs.existsSync(path.join(b.userDataDir, dirName))) continue;
+        const name = String(info?.name || dirName).trim();
+        const detail = String(info?.user_name || info?.gaia_name || "").trim();
+        const existing = gofer.find((g) => g.source === dirName);
+        native.push({
+          dir: dirName,
+          name,
+          detail: detail && detail.toLowerCase() !== name.toLowerCase() ? detail : "",
+          clonedId: existing?.id || null,
+        });
+      }
+    } catch {}
+  }
+  return { gofer, native };
+}
+
+function uniqueSlug(browserId, base) {
+  let slug = slugOf(base);
+  for (let i = 2; fs.existsSync(path.join(PROFILE_ROOT, `${browserId}--${slug}`)); i++) {
+    slug = `${slugOf(base)}-${i}`;
+  }
+  return slug;
+}
+
+/** Create a brand-new empty Gofer profile folder. */
+function createProfile(b, name = "") {
+  const existingCount = listProfiles(b).gofer.length;
+  const label = String(name || "").trim() || `Profile ${existingCount + 1}`;
+  const slug = uniqueSlug(b.id, label);
+  const dir = path.join(PROFILE_ROOT, `${b.id}--${slug}`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "gofer-profile.json"), JSON.stringify({ name: label, source: null, createdAt: new Date().toISOString() }, null, 2));
+  return { id: slug, name: label, dir };
+}
+
+/** Copy a real Chrome/Edge profile into a separate Gofer user-data-dir (skips caches & lock files). */
+function cloneNativeProfile(b, nativeDir, name = "") {
+  if (!b.userDataDir) throw new Error(`${b.name} has no native profile directory to copy`);
+  const src = path.join(b.userDataDir, nativeDir);
+  if (!fs.existsSync(src)) throw new Error(`Profile "${nativeDir}" not found`);
+  const label = String(name || nativeDir).trim();
+  const slug = uniqueSlug(b.id, label);
+  const dir = path.join(PROFILE_ROOT, `${b.id}--${slug}`);
+  const destDefault = path.join(dir, "Default");
+  fs.mkdirSync(destDefault, { recursive: true });
+  fs.cpSync(src, destDefault, {
+    recursive: true,
+    errorOnExist: false,
+    force: true,
+    filter: (p) => {
+      const base = path.basename(p);
+      if (SKIP_COPY.has(base) || base.endsWith(".tmp")) return false;
+      return true;
+    },
+  });
+  fs.writeFileSync(path.join(dir, "gofer-profile.json"), JSON.stringify({ name: label, source: nativeDir, createdAt: new Date().toISOString() }, null, 2));
+  return { id: slug, name: label, dir };
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // `open` passes our environment on; never leak Electron's run-as-node switch into a browser.
 const cleanEnv = () => {
@@ -135,33 +230,64 @@ async function existingProfilePort(profileDir) {
 }
 
 /**
- * Connect to browser `b`. `prev` is what we remembered last time ({ port, separate }).
+ * Connect to browser `b`. `prev` is what we remembered last time ({ port, separate, profileId, profileName, profileDir }).
+ * `profile` selects a specific separate profile:
+ *   - { kind: "gofer", id, name, dir }   reuse an existing Gofer profile
+ *   - { kind: "native", dir, name }      clone (or reuse existing clone of) a native Chrome/Edge profile
+ *   - { kind: "new", name }              create a brand-new blank Gofer profile
  * `allowRestart`: may quit a running instance (only when the user chose this explicitly).
- * Resolves { cdpUrl, port, separate } or throws.
+ * Resolves { cdpUrl, port, separate, profileId?, profileName?, profileDir? } or throws.
  */
-async function connect(b, { prev = null, allowRestart = false, onProgress = () => {} } = {}) {
+async function connect(b, { prev = null, profile = null, allowRestart = false, onProgress = () => {} } = {}) {
   // A busy browser (many tabs) can take a few seconds to answer; don't mistake that for "not running".
   const remembered = async () => {
     for (let i = 0; i < 3; i++) if (await debugReady(prev.port, 3000)) return true;
     return false;
   };
-  if (prev?.port && (await remembered())) return { cdpUrl: `http://127.0.0.1:${prev.port}`, port: prev.port, separate: Boolean(prev.separate) };
+  if (!profile && prev?.port && (await remembered())) {
+    return {
+      cdpUrl: `http://127.0.0.1:${prev.port}`,
+      port: prev.port,
+      separate: Boolean(prev.separate),
+      profileId: prev.profileId || null,
+      profileName: prev.profileName || null,
+      profileDir: prev.profileDir || null,
+    };
+  }
 
-  const profileDir = path.join(PROFILE_ROOT, b.id);
+  const resolveSeparate = () => {
+    if (profile?.kind === "new") return createProfile(b, profile.name);
+    if (profile?.kind === "native") {
+      const existing = listProfiles(b).gofer.find((g) => g.source === profile.dir);
+      if (existing) return existing;
+      onProgress(`Copying "${profile.name || profile.dir}" into a Gofer profile…`);
+      return cloneNativeProfile(b, profile.dir, profile.name);
+    }
+    if (profile?.kind === "gofer" && profile.dir) return { id: profile.id || "default", name: profile.name || "Gofer profile", dir: profile.dir };
+    if (prev?.profileDir && fs.existsSync(prev.profileDir)) {
+      return { id: prev.profileId || "default", name: prev.profileName || "Gofer profile", dir: prev.profileDir };
+    }
+    return { id: "default", name: "Gofer profile", dir: path.join(PROFILE_ROOT, b.id) };
+  };
+
   const startSeparate = async () => {
+    const prof = resolveSeparate();
+    const profileDir = prof.dir;
     fs.mkdirSync(profileDir, { recursive: true });
     // If a Gofer-profile instance of this browser is already open (e.g. from an earlier switch),
     // reuse its debugging port instead of spawning another window against the same locked profile.
     const livePort = await existingProfilePort(profileDir);
-    if (livePort) return { cdpUrl: `http://127.0.0.1:${livePort}`, port: livePort, separate: true };
+    if (livePort) {
+      return { cdpUrl: `http://127.0.0.1:${livePort}`, port: livePort, separate: true, profileId: prof.id, profileName: prof.name, profileDir };
+    }
     const port = await freePort();
-    onProgress(`Opening ${b.name} with a separate Gofer profile…`);
+    onProgress(`Opening ${b.name} (${prof.name})…`);
     launch(b, [`--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`, "--no-first-run", "--no-default-browser-check"], { newInstance: true });
     if (!(await waitFor(() => debugReady(port), 15000, 400))) throw new Error(`${b.name} didn't accept remote control`);
-    return { cdpUrl: `http://127.0.0.1:${port}`, port, separate: true };
+    return { cdpUrl: `http://127.0.0.1:${port}`, port, separate: true, profileId: prof.id, profileName: prof.name, profileDir };
   };
 
-  if (prev?.separate || b.ownProfile) return startSeparate();
+  if (profile || prev?.separate || b.ownProfile) return startSeparate();
 
   const port = await freePort();
 
@@ -182,4 +308,4 @@ async function connect(b, { prev = null, allowRestart = false, onProgress = () =
   return startSeparate();
 }
 
-module.exports = { installedBrowsers, connect, isRunning };
+module.exports = { installedBrowsers, connect, isRunning, listProfiles, createProfile, cloneNativeProfile };

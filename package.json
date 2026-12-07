@@ -12,6 +12,7 @@
     "demo": "node scripts/demo.js",
     "demo:ci": "node scripts/demo.js --headless",
     "shots": "node scripts/readme-shots.mjs",
+    "setup-env": "node scripts/setup-env.mjs",
     "test": "node --test 'test/unit/**/*.test.js'",
     "test:integration": "node --test 'test/integration/**/*.test.js'",
     "test:all": "node --test 'test/unit/**/*.test.js' 'test/integration/**/*.test.js'"

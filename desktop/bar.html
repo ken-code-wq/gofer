@@ -1431,6 +1431,12 @@
         if (payload.task && findMsg(payload.task)) finish("fail", payload.error, findMsg(payload.task));
         else if (current && current.status === "running") finish("fail", payload.error);
         else setStatus(payload.error, "err");
+        if (/needs an AI model|Add an AI model to \.env/i.test(String(payload.error || ""))) {
+          setStatus("No AI model key in .env yet. Paste one here or let a coding agent fill it in.", "warn", [
+            { label: "Copy setup prompt", primary: true, action: () => copyAgentSetupPrompt() },
+            { label: "Add a key", action: () => { clearStatus(); openPicker(); } },
+          ]);
+        }
         break;
       case "log":
         if (payload.level === "error" && busy && current) setProgress(capital(payload.msg));
@@ -1928,30 +1934,102 @@
   // the rows you can move through with the arrow keys
   function pickerItems() {
     if (picker?.kind === "browser") return (picker.browsers?.list || []).map((b) => ({ kind: "browser", id: b.id, b }));
+    if (picker?.kind === "profile") {
+      const p = picker.profiles || { gofer: [], native: [] };
+      return [
+        { kind: "profile-back", id: "__back" },
+        ...(p.gofer || []).map((g) => ({ kind: "profile-gofer", id: `gofer:${g.id}`, g })),
+        ...(p.native || []).map((n) => ({ kind: "profile-native", id: `native:${n.dir}`, n })),
+        { kind: "profile-new", id: "__new" },
+      ];
+    }
     if (!models) return [];
     return [
       { kind: "auto", id: "auto" },
       ...models.models.map((m) => ({ kind: "model", id: m.id, m })),
       ...(models.missing || []).map((p) => ({ kind: "add", id: `add:${p.name}`, p })),
+      { kind: "copy-setup", id: "__copy_setup" },
     ];
+  }
+  async function copyAgentSetupPrompt() {
+    const info = (await window.bar.getEnvPath?.().catch(() => null)) || {};
+    const envFile = info.envFile || "/Users/kenneth/apps/voice-browser/.env";
+    const root = info.root || envFile.replace(/\/\.env$/, "");
+    const prompt = [
+      `Please configure API keys for my local Gofer browser agent in ${envFile}.`,
+      ``,
+      `1. Check what is currently set (without printing any secret values):`,
+      `   cd "${root}" && node scripts/setup-env.mjs --check`,
+      `2. Fill in any working keys I have on this machine (or ask me for them):`,
+      `   - GROQ_API_KEY (fast free-tier Chat & tasks)`,
+      `   - GEMINI_API_KEY (free-tier vision & strong model fallback)`,
+      `   - SUBQ_API_KEY (optional, for instant Direct mode)`,
+      `   Use: node scripts/setup-env.mjs --set GEMINI_API_KEY=... --set GROQ_API_KEY=...`,
+      `   (or --from-env to import keys already in my shell environment).`,
+      `3. Restart Gofer once updated so the new models appear in Auto.`,
+      `Never print or echo my API key values in chat.`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setStatus("Copied setup prompt — paste it into your coding agent.", "ok");
+    } catch {
+      setStatus(`Could not access clipboard. Run: cd "${root}" && node scripts/setup-env.mjs --check`, "warn");
+    }
   }
   function renderPicker() {
     const box = $("picker");
-    $("model").setAttribute("aria-expanded", String(Boolean(picker)));
-    $("browser").setAttribute("aria-expanded", String(picker?.kind === "browser"));
-    if (!picker || (picker.kind !== "browser" && !models)) { box.hidden = true; return veil(); }
+    const isTop = picker?.kind === "browser" || picker?.kind === "profile";
+    $("model").setAttribute("aria-expanded", String(Boolean(picker && !isTop)));
+    $("browser").setAttribute("aria-expanded", String(isTop));
+    if (!picker || (!isTop && !models)) { box.hidden = true; return veil(); }
     const items = pickerItems();
     picker.sel = Math.max(0, Math.min(picker.sel, items.length - 1));
     const check = (on) => `<span class="ck">${on ? ICON.check : ""}</span>`;
     let html = "", prev = null, i = 0;
     if (picker.kind === "browser") html += `<div class="pk-head">Browser to control</div>`;
+    if (picker.kind === "profile") html += `<div class="pk-head">${esc(picker.browser.name)} — Choose a profile</div>`;
     for (const it of items) {
       const on = i === picker.sel ? " on" : "";
       if (it.kind === "browser") {
         const b = it.b, cur = picker.browsers.current === b.id;
+        const sub = cur ? (b.profileName ? `Connected · ${b.profileName} (click to switch profile)` : "Connected") : b.note;
         html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}" aria-selected="${cur}">
           <span class="lg${b.icon ? " app" : ""}">${b.icon ? `<img src="${esc(b.icon)}" alt="">` : ICON.globe}</span><span class="t">${esc(b.name)}</span>${check(cur)}
-          <span class="s">${esc(cur ? "Connected" : b.note)}</span></button>`;
+          <span class="s">${esc(sub)}</span></button>`;
+      } else if (it.kind === "profile-back") {
+        html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}">
+          <span class="lg">←</span><span class="t">All browsers</span><span class="ck"></span>
+          <span class="s">Back to the browser list</span></button>`;
+        prev = "back";
+      } else if (it.kind === "profile-gofer") {
+        const g = it.g, cur = picker.profiles?.currentProfileId === g.id;
+        if (prev !== "gofer") html += `<div class="pk-sep"></div><div class="pk-head">Gofer profiles</div>`;
+        html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}" aria-selected="${cur}">
+          <span class="lg${picker.browser.icon ? " app" : ""}">${picker.browser.icon ? `<img src="${esc(picker.browser.icon)}" alt="">` : ICON.globe}</span><span class="t">${esc(g.name)}</span>${check(cur)}
+          <span class="s">${esc(cur ? "Connected now" : g.source ? `Copied from your ${picker.browser.name.replace(/^Google |^Microsoft /, "")} profile` : "Separate Gofer profile")}</span></button>`;
+        prev = "gofer";
+      } else if (it.kind === "profile-native") {
+        const n = it.n;
+        if (prev !== "native") html += `<div class="pk-sep"></div><div class="pk-head">Copy from your ${esc(picker.browser.name.replace(/^Google |^Microsoft /, ""))}</div>`;
+        const sub = [n.detail, n.clonedId ? "Already copied — opens your Gofer copy" : "Copies bookmarks, extensions & sign-ins into a Gofer profile"].filter(Boolean).join(" · ");
+        html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}">
+          <span class="lg">${ICON.copy}</span><span class="t">${esc(n.name)}</span><span class="ck">${ICON.plus}</span>
+          <span class="s">${esc(sub)}</span></button>`;
+        prev = "native";
+      } else if (it.kind === "profile-new") {
+        if (prev !== "new") html += `<div class="pk-sep"></div>`;
+        html += `<button type="button" class="pk-row add${on}" role="option" data-i="${i}">
+          <span class="lg">${ICON.plus}</span><span class="t">New blank profile</span><span class="ck"></span>
+          <span class="s">Open a fresh, empty profile</span></button>`;
+        if (picker.creating) {
+          html += `<form class="pk-form" id="pk-prof-form"><input class="field" id="pk-prof-name" type="text" placeholder="Profile name (optional, e.g. Work)" aria-label="Profile name" autocomplete="off" />
+            <button class="btn primary" type="submit">Open</button></form>`;
+        }
+        prev = "new";
+      } else if (it.kind === "copy-setup") {
+        html += `<div class="pk-sep"></div><button type="button" class="pk-row add${on}" role="option" data-i="${i}">
+          <span class="lg">${ICON.copy}</span><span class="t">Copy setup prompt for an AI agent</span><span class="ck"></span>
+          <span class="s">Paste into Claude Code, Codex or Antigravity to fill .env for you</span></button>`;
       } else if (it.kind === "auto") {
         html += `<button type="button" class="pk-row${on}" role="option" data-i="${i}" aria-selected="${models.preferred === "auto"}">
           <span class="lg">${ICON.bolt}</span><span class="t">Auto</span>${check(models.preferred === "auto")}
@@ -1980,12 +2058,22 @@
       i++;
     }
     box.innerHTML = html;
-    box.classList.toggle("below", picker.kind === "browser");
-    if (picker.kind === "browser") { box.style.top = `${document.querySelector(".top").getBoundingClientRect().bottom}px`; box.style.bottom = "auto"; }
+    box.classList.toggle("below", isTop);
+    if (isTop) { box.style.top = `${document.querySelector(".top").getBoundingClientRect().bottom}px`; box.style.bottom = "auto"; }
     else { box.style.top = "auto"; box.style.bottom = `${innerHeight - $("form").getBoundingClientRect().top + 6}px`; }
     box.hidden = false;
     veil();
-    if (!picker.adding) box.querySelector(".pk-row.on")?.scrollIntoView({ block: "nearest" });
+    if (!picker.adding && !picker.creating) box.querySelector(".pk-row.on")?.scrollIntoView({ block: "nearest" });
+    const pf = $("pk-prof-form");
+    if (pf) {
+      pf.onsubmit = (e) => {
+        e.preventDefault();
+        const name = $("pk-prof-name").value.trim();
+        const b = picker.browser;
+        closePicker();
+        window.bar.switchBrowser(b.id, { kind: "new", name });
+      };
+    }
     const f = $("pk-form");
     if (f) {
       const p = models.missing.find((x) => x.name === picker.adding);
@@ -2015,6 +2103,11 @@
     picker.sel = Math.max(0, pickerItems().findIndex((it) => it.id === browsers.current));
     renderPicker();
   }
+  async function openProfilePicker(b) {
+    const profiles = (await window.bar.listProfiles?.(b.id).catch(() => null)) || { gofer: [], native: [], currentProfileId: null };
+    picker = { kind: "profile", browser: b, profiles, sel: 1, creating: false };
+    renderPicker();
+  }
   function closePicker(refocus = true) {
     if (!picker) return;
     picker = null;
@@ -2025,9 +2118,40 @@
     const it = pickerItems()[i];
     if (!it) return;
     if (it.kind === "browser") {
+      if (it.b.ownProfile && window.bar.listProfiles) {
+        openProfilePicker(it.b);
+        return;
+      }
       const cur = picker.browsers.current;
       closePicker();
       if (it.id !== cur) window.bar.chooseBrowser(it.id);
+      return;
+    }
+    if (it.kind === "profile-back") {
+      openBrowserPicker();
+      return;
+    }
+    if (it.kind === "profile-gofer") {
+      const b = picker.browser;
+      closePicker();
+      window.bar.switchBrowser(b.id, { kind: "gofer", id: it.g.id, name: it.g.name, dir: it.g.dir });
+      return;
+    }
+    if (it.kind === "profile-native") {
+      const b = picker.browser;
+      closePicker();
+      window.bar.switchBrowser(b.id, { kind: "native", dir: it.n.dir, name: it.n.name });
+      return;
+    }
+    if (it.kind === "profile-new") {
+      picker.sel = i;
+      picker.creating = !picker.creating;
+      renderPicker();
+      return $("pk-prof-name")?.focus();
+    }
+    if (it.kind === "copy-setup") {
+      closePicker();
+      copyAgentSetupPrompt();
       return;
     }
     if (it.kind === "add") {
@@ -2059,7 +2183,7 @@
   // while open, the picker owns the arrow keys / Enter / Esc (except while typing a key)
   document.addEventListener("keydown", (e) => {
     if (!picker || e.target.closest?.(".pk-form")) {
-      if (picker && e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); picker.adding = null; renderPicker(); }
+      if (picker && e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); picker.adding = null; picker.creating = false; renderPicker(); }
       return;
     }
     const n = pickerItems().length;
@@ -2072,7 +2196,7 @@
   }, true);
 
   // ── controlled browser ──────────────────────────────────
-  const shortName = (b) => (b.id === "builtin" ? "Chromium" : `${b.name.replace(/^Google |^Microsoft /, "")}${b.separate ? " (own profile)" : ""}`);
+  const shortName = (b) => (b.id === "builtin" ? "Chromium" : `${b.name.replace(/^Google |^Microsoft /, "")}${b.separate ? ` (${b.profileName || "own profile"})` : ""}`);
   function showBrowser(b) {
     browserBusy = Boolean(b.busy);
     if (!b.busy) $("browser-ic").innerHTML = b.icon ? `<img src="${esc(b.icon)}" alt="">` : ICON.globe;
@@ -2098,7 +2222,7 @@
     clearTimeout(statusTimer);
   });
   $("browser").addEventListener("mousedown", (e) => e.preventDefault());
-  $("browser").onclick = () => (picker?.kind === "browser" ? closePicker() : openBrowserPicker());
+  $("browser").onclick = () => (picker?.kind === "browser" || picker?.kind === "profile" ? closePicker() : openBrowserPicker());
   $("more").onclick = () => window.bar.appMenu({ model });
   window.bar.onMenuAction?.((a) => {
     if (a === "undo") send({ type: "undo" });

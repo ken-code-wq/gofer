@@ -214,9 +214,9 @@ async function resolveSavedBrowser(env) {
   if (!b) return null;
   try {
     const r = await browsers.connect(b, { prev: saved, allowRestart: false });
-    browserState = { id: b.id, name: b.name, port: r.port, separate: r.separate };
+    browserState = { id: b.id, name: b.name, port: r.port, separate: r.separate, profileId: r.profileId || null, profileName: r.profileName || null, profileDir: r.profileDir || null };
     attachedApp = b.path;
-    saveSettings({ browser: { id: b.id, port: r.port, separate: r.separate } });
+    saveSettings({ browser: { id: b.id, port: r.port, separate: r.separate, profileId: r.profileId || null, profileName: r.profileName || null, profileDir: r.profileDir || null } });
     return r.cdpUrl;
   } catch (err) {
     browserState = { id: "builtin", name: "Built-in Chromium", note: String(err.message || err) };
@@ -549,10 +549,17 @@ ipcMain.handle("list-browsers", async () => {
   const saved = loadSettings().browser;
   const list = [{ id: "builtin", name: "Built-in Chromium", note: "Its own window and profile", icon: await icon(browserAppPath("builtin")) }];
   for (const b of browsers.installedBrowsers()) {
-    list.push({ id: b.id, name: b.name, note: b.ownProfile || (saved?.id === b.id && saved?.separate) ? "Uses a separate profile" : "Your tabs and sign-ins", icon: await icon(b.path) });
+    const note = b.ownProfile || (saved?.id === b.id && saved?.separate) ? "Pick a profile or open a new one" : "Your tabs and sign-ins";
+    list.push({ id: b.id, name: b.name, note, ownProfile: Boolean(b.ownProfile), profileName: browserState.id === b.id ? browserState.profileName || null : null, icon: await icon(b.path) });
   }
-  return { current: browserState.id, busy: switching, list };
+  return { current: browserState.id, currentProfileId: browserState.profileId || null, busy: switching, list };
 });
+ipcMain.handle("list-profiles", (_e, id) => {
+  const b = browsers.installedBrowsers().find((x) => x.id === id);
+  if (!b) return { gofer: [], native: [], currentProfileId: null };
+  return { ...browsers.listProfiles(b), currentProfileId: browserState.id === b.id ? browserState.profileId || "default" : null };
+});
+ipcMain.handle("get-env-path", () => ({ envFile: ENV_FILE, root: ROOT }));
 ipcMain.on("choose-browser", (_e, id) => {
   if (id === browserState.id) return;
   if (id === "builtin") return switchBrowser("builtin");
@@ -561,7 +568,7 @@ ipcMain.on("choose-browser", (_e, id) => {
 });
 
 let switching = false;
-async function switchBrowser(id) {
+async function switchBrowser(id, profile = null) {
   if (switching) return { ok: false, error: "Already switching browsers" };
   if (externalServer) return { ok: false, error: "Another Gofer server is already running on this port. Stop it (for example ./run.sh) and reopen the app." };
   switching = true;
@@ -573,9 +580,9 @@ async function switchBrowser(id) {
       const b = browsers.installedBrowsers().find((x) => x.id === id);
       if (!b) throw new Error("That browser isn't installed");
       const saved = loadSettings().browser;
-      const r = await browsers.connect(b, { prev: saved?.id === id ? saved : null, allowRestart: true, onProgress: progress });
+      const r = await browsers.connect(b, { prev: saved?.id === id ? saved : null, profile, allowRestart: true, onProgress: progress });
       cdpUrl = r.cdpUrl;
-      next = { id: b.id, name: b.name, port: r.port, separate: r.separate };
+      next = { id: b.id, name: b.name, port: r.port, separate: r.separate, profileId: r.profileId || null, profileName: r.profileName || null, profileDir: r.profileDir || null };
       attachedApp = b.path;
     }
     progress("Connecting…");
@@ -583,7 +590,11 @@ async function switchBrowser(id) {
     await stopServer();
     await startServer(cdpUrl);
     browserState = next;
-    saveSettings({ browser: next.id === "builtin" ? { id: "builtin" } : { id: next.id, port: next.port, separate: next.separate } });
+    saveSettings({
+      browser: next.id === "builtin"
+        ? { id: "builtin" }
+        : { id: next.id, port: next.port, separate: next.separate, profileId: next.profileId || null, profileName: next.profileName || null, profileDir: next.profileDir || null },
+    });
     sendBrowserState();
     return { ok: true, browser: browserState };
   } catch (err) {
@@ -596,7 +607,7 @@ async function switchBrowser(id) {
     switching = false;
   }
 }
-ipcMain.handle("switch-browser", (_e, id) => switchBrowser(id));
+ipcMain.handle("switch-browser", (_e, id, profile = null) => switchBrowser(id, profile));
 ipcMain.handle("get-hotkey", () => hotkey);
 // While the bar records a new shortcut, the current one must not fire (it would hide the bar).
 ipcMain.on("pause-hotkey", (_e, paused) => {
