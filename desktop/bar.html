@@ -192,59 +192,28 @@
   .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
   .working .now { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  /* Chain-of-Thought reasoning trace (shadcn / AI Elements style) */
-  .trace {
-    margin: 8px 0 4px; padding: 8px 10px; border-radius: 10px; align-self: stretch;
-    background: color-mix(in srgb, var(--sunken) 78%, transparent);
-    box-shadow: inset 0 0 0 1px var(--hair);
-  }
-  .steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
-  .step {
-    position: relative; display: grid; grid-template-columns: 22px 1fr; gap: 8px;
-    align-items: start; padding: 4px 0; font-size: 12px; color: var(--text-2);
-  }
-  .step:first-child { padding-top: 1px; }
-  .step:last-child { padding-bottom: 1px; }
-  /* vertical connector rail between consecutive step icon nodes */
-  .step:not(:last-child)::before {
-    content: ""; position: absolute; left: 10.5px; top: 25px; bottom: -3px;
-    width: 1px; background: var(--hair);
-  }
-  .snode {
-    position: relative; z-index: 1; width: 22px; height: 22px; border-radius: 7px;
-    display: grid; place-items: center; color: var(--text-2);
-    background: var(--raised); box-shadow: inset 0 0 0 1px var(--hair);
-    transition: background .15s var(--ease), color .15s var(--ease), box-shadow .15s var(--ease);
-  }
-  .snode svg { width: 12.5px; height: 12.5px; }
-  .step.ok .snode { color: var(--text-2); }
-  .step.ok .snode::after {
-    content: ""; position: absolute; right: -2px; bottom: -2px; width: 6px; height: 6px;
-    border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 1.5px var(--sunken);
-  }
-  .step.fail .snode { color: var(--err); background: color-mix(in srgb, var(--err) 12%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--err) 35%, transparent); }
-  .step.awaiting .snode { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 38%, transparent); }
-  .step.running .snode { color: var(--accent-fill, var(--accent)); background: color-mix(in srgb, var(--accent) 12%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
-  .step.running .snode .spin { width: 12px; height: 12px; }
-  .step.pending .snode { opacity: .55; }
-  .sbody { min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 2px; }
-  .shead { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 1.35; }
-  .stitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text); }
-  .step.ok .stitle { font-weight: 450; color: var(--text-2); }
-  .step.fail .stitle { color: var(--err); }
-  .step.pending .stitle { color: var(--text-3); }
-  .step.running .stitle {
+  /* Compact single-line reasoning trace with per-action icons */
+  .steps { margin: 8px 0 2px; padding: 0 0 0 2px; list-style: none; display: flex; flex-direction: column; gap: 3px; border-left: 1.5px solid var(--hair); }
+  .step { display: grid; grid-template-columns: 16px 1fr; gap: 6px; align-items: center; padding-left: 8px; font-size: 12px; color: var(--text-2); line-height: 1.45; }
+  .step .t { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .step small { margin-left: 6px; font-size: 11px; color: var(--text-3); }
+  /* a step that needed a strong model: named, with the reason on hover */
+  .step .muscle { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-style: normal; letter-spacing: .01em; color: var(--text-2); background: var(--hover); white-space: nowrap; }
+  .step.running .t {
     background: linear-gradient(90deg, var(--text) 0%, var(--text-3) 50%, var(--text) 100%);
     background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
     animation: shimmer 1.8s linear infinite;
   }
   @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
-  .smeta {
-    font-size: 11px; color: var(--text-3); line-height: 1.3;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  /* a step that needed a strong model: named, with the reason on hover */
-  .step .muscle { flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-style: normal; font-weight: 500; letter-spacing: .01em; color: var(--text-2); background: var(--hover); white-space: nowrap; box-shadow: inset 0 0 0 1px var(--hair); }
+  .step.fail { color: var(--err); }
+  .step.pending { color: var(--text-3); }
+  .snode { width: 16px; height: 16px; display: grid; place-items: center; color: var(--text-3); }
+  .snode svg { width: 13px; height: 13px; }
+  .step.ok .snode { color: var(--text-3); }
+  .step.fail .snode { color: var(--err); }
+  .step.awaiting .snode { color: var(--warn); }
+  .step.running .snode { color: var(--accent-fill, var(--accent)); }
+  .step.running .snode .spin { width: 11px; height: 11px; }
   .mark { width: 16px; height: 16px; display: grid; place-items: center; color: var(--text-3); }
   .mark svg { width: 12px; height: 12px; }
   .mark.ok { color: var(--ok); } .mark.fail { color: var(--err); } .mark.awaiting { color: var(--warn); }
@@ -973,7 +942,7 @@
       ${im.src ? `<img src="${esc(im.src)}" alt="Screenshot${im.title ? ` of ${esc(im.title)}` : ""}" data-act="shot-open" data-k="${k}" title="Open the full screenshot">` : `<button type="button" class="gone" data-act="shot-open" data-k="${k}">${ICON.image}<span>Screenshot (open the saved file)</span></button>`}
       ${im.path ? `<div class="sacts"><button type="button" data-act="shot-copy" data-k="${k}">${ICON.copy}<span>Copy</span></button><button type="button" data-act="shot-reveal" data-k="${k}">${ICON.image}<span>Show in Finder</span></button></div>` : ""}
     </figure>`).join("")}</div>`;
-    if (showSteps) body += `<div class="trace"><ol class="steps">${steps.map((s) => `<li class="step ${s.status}">${stepNodeHTML(s)}<div class="sbody"><div class="shead"><span class="stitle" title="${esc(s.text)}">${esc(s.text)}</span>${s.model ? `<em class="muscle" title="${esc(s.why || "")}">↑ ${esc(s.model)}</em>` : ""}</div>${s.detail ? `<div class="smeta" title="${esc(s.detail)}">${esc(s.detail)}</div>` : ""}</div></li>`).join("")}</ol></div>`;
+    if (showSteps) body += `<ol class="steps">${steps.map((s) => `<li class="step ${s.status}">${stepNodeHTML(s)}<span class="t" title="${esc(s.detail ? `${s.text} — ${s.detail}` : s.text)}">${esc(s.text)}${s.model ? `<em class="muscle" title="${esc(s.why || "")}">↑ ${esc(s.model)}</em>` : ""}${s.detail ? `<small>${esc(s.detail)}</small>` : ""}</span></li>`).join("")}</ol>`;
     if (m.ask) body += `<div class="ask"><p>${esc(m.ask.text)}</p><div class="acts" data-ask></div></div>`;
     if (!running) {
       const info = [];
