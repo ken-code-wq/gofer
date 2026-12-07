@@ -128,6 +128,10 @@ export class TaskRunner extends EventEmitter {
       c.handleCommand(text, { ...opts, thread });
       return { id: id ?? null, kind: "reply" };
     }
+    const steerMatch = busy && text.match(/^steer\s*:\s*(.+)$/is);
+    if (steerMatch && c.steerGoal(steerMatch[1])) {
+      return { id: id ?? null, kind: "steer" };
+    }
     const intr = parseInterrupt(text);
     if (intr && !intr.rest) {
       this.stop();

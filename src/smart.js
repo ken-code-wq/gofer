@@ -15,6 +15,8 @@ import { resolveSecrets } from "./secrets.js";
 import { notesForPrompt } from "./sitenotes.js";
 import { readPage, readingText, citeHint, citeNote, readTabs, tabsText, kindName } from "./pagetext.js";
 import { HELPERS } from "./codetool.js";
+import { listCommands } from "./store.js";
+import { recipeSlots } from "./recipe.js";
 
 // Browser steps (web searches and page reads don't count). There's no fixed limit while a task makes
 // progress: it checks in with you every CHECKPOINT_STEPS steps, stops if it goes round in circles
@@ -368,8 +370,10 @@ const STEP_SCHEMA = {
     action: {
       type: "object",
       properties: {
-        type: { type: "string", enum: ["click", "type", "select", "fill_form", "run_code", "press_enter", "press_key", "navigate", "new_tab", "switch_tab", "close_tab", "screenshot", "scroll_down", "scroll_up", "go_back", "wait", "web_search", "read_url", "video_control"] },
+        type: { type: "string", enum: ["click", "type", "select", "fill_form", "run_code", "run_skill", "press_enter", "press_key", "navigate", "new_tab", "switch_tab", "close_tab", "screenshot", "scroll_down", "scroll_up", "go_back", "wait", "web_search", "read_url", "video_control"] },
         code: { type: "string", description: `For run_code: async JS using ${HELPERS}.` },
+        skill: { type: "string", description: "For run_skill: exact name of the saved flow." },
+        values: { type: "string", description: "For run_skill: optional slot values, e.g. 'vendor=Globex, amount=99'." },
         op: { type: "string", enum: ["seek_by", "seek_to", "play", "pause", "restart", "speed", "mute", "unmute"], description: "For video_control." },
         seconds: { type: "number", description: "For video_control seek_by (negative = back) / seek_to." },
         rate: { type: "number", description: "For video_control speed." },
@@ -544,6 +548,28 @@ const ITEM_DONE_TOOL = tool(
   { item: { type: "string", description: "The checklist item, as written there." } },
   ["item"],
 );
+const RUN_SKILL_TOOL = tool(
+  "run_skill",
+  "Run one of the user's saved flows by name (replays its recorded steps directly instead of clicking step by step).",
+  {
+    name: { type: "string", description: "Exact name of the saved flow from the Saved flows list." },
+    values: { type: "string", description: "Optional slot values, e.g. 'vendor=Globex, amount=99' or 'Globex, 99'." },
+  },
+  ["name"],
+);
+
+/** Saved recipes formatted as callable flows for the agent prompt ("" if none). */
+export function savedFlowsPrompt() {
+  const flows = listCommands().filter((c) => Array.isArray(c.recipe) && c.recipe.length);
+  if (!flows.length) return "";
+  const lines = flows.slice(0, 20).map((c) => {
+    const slots = recipeSlots(c.recipe)
+      .map((s) => `${s.name}${s.default ? `="${s.default}"` : ""}`)
+      .join(", ");
+    return `  - ${c.name}${slots ? `(${slots})` : ""}: ${String(c.text || "").slice(0, 90)} (${c.recipe.length} steps)`;
+  });
+  return `Saved flows (prefer run_skill when one matches the task instead of repeating its steps):\n${lines.join("\n")}\n\n`;
+}
 const FINISH_TOOL = {
   name: "finish",
   description: "End the task: the goal is achieved (done), it can't be achieved (impossible), or only the user can do the next part, like signing in or a captcha (need_user).",
@@ -567,7 +593,10 @@ export function stepFromCall({ name, args = {} }) {
   if (a.element_id != null) action.element_id = String(a.element_id);
   if (name === "select_option") action.text = a.option;
   else if (name === "fill_form") action.text = a.values;
-  else if (a.text != null) action.text = a.text;
+  else if (name === "run_skill") {
+    action.skill = a.name;
+    if (a.values != null) action.values = a.values;
+  } else if (a.text != null) action.text = a.text;
   for (const k of ["url", "tab", "key", "full_page", "submit", "query", "op", "seconds", "rate", "code"]) if (a[k] != null) action[k] = a[k];
   return { status: "continue", summary: "", description: String(a.description || ""), action, risky: Boolean(a.risky) };
 }
@@ -623,6 +652,9 @@ export function toAction(step, snap, tabs = []) {
     case "run_code":
       if (!String(a.code || "").trim()) return { error: "run_code without code" };
       return { code: String(a.code) };
+    case "run_skill":
+      if (!String(a.skill || a.name || "").trim()) return { error: "run_skill without a flow name" };
+      return { skill: { name: String(a.skill || a.name).trim(), values: String(a.values || "") } };
     case "press_enter":
       return { action: { type: "press_enter", label: "press enter" } };
     case "press_key":
@@ -819,8 +851,9 @@ export async function nextGoalStep(controller, goal, done, note = "", context = 
     // repeats and failed lookups count against it too: a model stuck on one query gets moved on
     const wasted = done.filter((d) => d.research && d.outcome.startsWith("already done")).length;
     const canResearch = researched < MAX_RESEARCH && round < 4 && wasted < 2;
+    const flowsText = savedFlowsPrompt();
     const limitNote = canResearch ? "" : "\nNote: no more web searches or page reads for this goal; act on the page or finish.\n";
-    const text = `${withContext(context)}${withNotes(notes)}Goal: ${goal}\n\n${checklistText(items, itemsDone)}${items.length ? "\n" : ""}Steps taken so far:\n${historyText(done)}\n${note ? `\nNote: ${note}\n` : ""}${limitNote}\nOpen tabs:\n${tabLines.join("\n") || "  (only this one)"}\n\nCurrent page:\n${ctx.description}`;
+    const text = `${withContext(context)}${withNotes(notes)}${flowsText}Goal: ${goal}\n\n${checklistText(items, itemsDone)}${items.length ? "\n" : ""}Steps taken so far:\n${historyText(done)}\n${note ? `\nNote: ${note}\n` : ""}${limitNote}\nOpen tabs:\n${tabLines.join("\n") || "  (only this one)"}\n\nCurrent page:\n${ctx.description}`;
     let steps;
     let calls;
     try {
@@ -828,7 +861,7 @@ export async function nextGoalStep(controller, goal, done, note = "", context = 
       system = `${goalSystem(parts)} ${today()}`;
       // tools that can't apply aren't offered either (their descriptions are sent every step too)
       const browserTools = BROWSER_TOOLS.filter((t) => (t.name !== "video_control" || parts.media) && (t.name !== "fill_form" || parts.form) && (t.name !== "run_code" || parts.code));
-      const r = await askTools({ system, text, images: ctx.images, tools: [...browserTools, ...(canResearch ? RESEARCH_TOOLS : []), ...(items.length ? [ITEM_DONE_TOOL] : []), FINISH_TOOL], hard });
+      const r = await askTools({ system, text, images: ctx.images, tools: [...browserTools, ...(flowsText ? [RUN_SKILL_TOOL] : []), ...(canResearch ? RESEARCH_TOOLS : []), ...(items.length ? [ITEM_DONE_TOOL] : []), FINISH_TOOL], hard });
       models.push(r.modelLabel || r.model);
       ms += r.ms;
       steps = r.calls.map(stepFromCall);

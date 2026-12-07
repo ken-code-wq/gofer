@@ -575,6 +575,7 @@
       <button class="tool modelpick" id="model" type="button" hidden title="AI model" aria-haspopup="listbox" aria-expanded="false"><span class="lg" id="model-logo"></span><span class="name" id="model-name">Auto</span><span class="caret" id="model-caret"></span></button>
       <span class="spacer"></span>
       <button class="spend" id="spend" type="button" hidden title="AI spending today. Click to set a daily limit."></button>
+      <button class="pill showpill" id="steer" type="button" hidden title="Steer the running task right now (⌥↵)" style="height:26px;padding:0 9px;font-size:11px">Steer</button>
       <button class="go" id="go" type="submit" title="Send (Enter)" aria-label="Send" disabled></button>
     </div>
   </form>
@@ -828,6 +829,8 @@
     item_done: lucide('<circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/>'),
     blocked: lucide('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/>'),
     awaiting: lucide('<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>'),
+    steer: lucide('<polygon points="3 11 22 2 13 21 11 13 3 11"/>'),
+    skill: lucide('<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>'),
   };
   const STEP_KIND_LABEL = {
     click: "Click", type: "Type", fill: "Fill form", code: "Run code", navigate: "Open page",
@@ -835,6 +838,7 @@
     key: "Key press", scroll: "Scroll", back: "Go back", wait: "Wait", check: "Check",
     screenshot: "Screenshot", media: "Media", search: "Search", read: "Read page",
     item_done: "Completed item", blocked: "Blocked / Refused", awaiting: "Needs approval",
+    steer: "Live steering", skill: "Saved flow",
   };
   function inferStepKind(s) {
     if (s.kind && STEP_ICON[s.kind]) return s.kind;
@@ -1675,9 +1679,20 @@
     g.classList.toggle("stop", stop);
     g.innerHTML = stop ? ICON.stopFill : ICON.up;
     g.title = stop ? "Stop (Esc)" : busy ? "Add to the queue (Enter)" : "Send (Enter)";
-    cmd.dataset.placeholder = busy ? "Queue another request, or ask about the page" : mode === "chat" ? "Ask anything, or tell it what to do" : "One step: scroll down, click sign in, next tab";
+    $("steer").hidden = !(busy && has);
+    cmd.dataset.placeholder = busy ? "Steer now (⌥↵), or queue next request (↵)" : mode === "chat" ? "Ask anything, or tell it what to do" : "One step: scroll down, click sign in, next tab";
     g.setAttribute("aria-label", stop ? "Stop" : "Send");
   }
+  function steerNow() {
+    const text = cmdText();
+    if (!text || !busy) return;
+    setCmd("");
+    closeMentions();
+    send({ type: "task:steer", text });
+    recall = -1;
+  }
+  $("steer").addEventListener("mousedown", (e) => e.preventDefault());
+  $("steer").addEventListener("click", steerNow);
   function tidy() {
     if (!cmd.querySelector(".chip") && !cmd.textContent.replace(/ /g, " ").trim()) cmd.innerHTML = "";
   }
@@ -1914,6 +1929,7 @@
     if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.altKey) { e.preventDefault(); return setMode(mode === "chat" ? "direct" : "chat"); }
     if (e.key === "Enter") {
       e.preventDefault();
+      if (e.altKey && busy && !empty) return steerNow();
       if (empty && prompt?.primary) return prompt.primary();
       return submit();
     }

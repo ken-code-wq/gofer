@@ -161,6 +161,9 @@ export async function startServer(opts = {}) {
         case "task:handback":
           controller.tasks.handBack();
           break;
+        case "task:steer":
+          if (!controller.steerGoal(msg.text)) reply("store-error", "Nothing is running to steer right now.");
+          break;
         case "task:undo":
           await controller.tasks.undoTask(msg.id || null).catch((err) => reply("store-error", `Couldn't go back: ${err.message}`));
           break;

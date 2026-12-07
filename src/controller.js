@@ -11,7 +11,7 @@ import { parseCandidatePick, cleanTranscript } from "./spans.js";
 import { approxTokens } from "./snapshot.js";
 import { planChain } from "./chain.js";
 import { parseCheck } from "./checks.js";
-import { resolveSaved } from "./store.js";
+import { resolveSaved, listCommands, normalizeName } from "./store.js";
 import { loadChats, saveChats, listFacts, rememberFact, forgetFacts, parseMemoryCommand } from "./memory.js";
 import { routeSmart, answerQuestion, nextGoalStep, verifyGoal, resolveFollowUp, toAction, MAX_GOAL_STEPS, CHECKPOINT_STEPS, stuckOn, mayHaveItems, goalItems } from "./smart.js";
 import { hasBrain, ask as brainAsk } from "./brain.js";
@@ -21,7 +21,7 @@ import { parseTableRequest, domTable, toTSV, saveCSV } from "./table.js";
 import { extractTable, replayFill, answerAcrossTabs, isTabsQuestion } from "./smart.js";
 import { compareTabs, isCompareRequest } from "./compare.js";
 import { LimitError } from "./usage.js";
-import { stepFromAction, stepFromFill, finalizeRecipe, findElement, describeStep } from "./recipe.js";
+import { stepFromAction, stepFromFill, finalizeRecipe, findElement, describeStep, bindSlots } from "./recipe.js";
 import { ensureEvents, markEvents, eventsSince } from "./events.js";
 import { runCode } from "./codetool.js";
 import { parseTabMention, parseCurrentTab, matchTab } from "./tabs.js";
@@ -802,6 +802,20 @@ export class Controller extends EventEmitter {
     if (!g.cancelled) this._endGoal(g, "done", `Ran ${steps.length} saved step${steps.length === 1 ? "" : "s"} without the AI.`);
   }
 
+  /** Live mid-task steering: inject guidance into the running goal's very next step without stopping it. */
+  steerGoal(text) {
+    const g = this.goal;
+    const t = String(text || "").trim();
+    if (!g || g.cancelled || !t) return false;
+    const more = forbiddenClicks(t);
+    if (more.length) g.forbidden = [...new Set([...(g.forbidden || []), ...more])];
+    (g.steers ||= []).push(t);
+    g.trace?.add("steer", { text: t });
+    g.steps.push({ text: `Steered: ${t}`, kind: "steer", status: "ok" });
+    this._emitGoal(g, "running");
+    return true;
+  }
+
   async _goalLoop(g, note = "") {
     // a goal with several items gets a checklist, so progress isn't re-guessed from the history every step
     if (!g.items && !g.replay) {
@@ -842,6 +856,10 @@ export class Controller extends EventEmitter {
       if (blocked) note = note ? `${note} ${blocked}` : blocked;
       let r;
       try {
+        if (g.steers?.length) {
+          const steered = g.steers.splice(0).map((s) => `"${s}"`).join("; ");
+          note = `${note ? `${note} ` : ""}LIVE USER STEERING (follow this immediately): ${steered}`;
+        }
         if (g.hint) {
           note = note ? `${note} ${g.hint}` : g.hint;
           g.hint = null;
@@ -943,17 +961,17 @@ export class Controller extends EventEmitter {
         this.tasks.needUser(step.summary);
         continue;
       }
-      let { action, fill, code, error } = toAction(step, r.snap, r.tabs);
-      // the same click, key toggle or address again and again (a menu button clicked open and shut, or 'k' pressed 3x): say so, then stop
-      // (scrolling, waiting and navigation keys like arrows/Tab repeat legitimately)
+      let { action, fill, code, skill, error } = toAction(step, r.snap, r.tabs);
+      // the same click, key toggle or address again and again (a menu button clicked open and shut, or 'k' pressed 4x): say so, then stop
+      // (scrolling, waiting, tab switching and navigation keys repeat legitimately; stuckOn still catches 12-step cycles)
       const repeatKey = action?.type === "press_key" && !/^(?:arrow|page|tab|backspace)/i.test(String(action.key || ""));
-      const sig = action && (!["scroll_down", "scroll_up", "wait_ms", "press_key"].includes(action.type) || repeatKey)
-        ? `${action.type}:${action.targetId || action.url || action.key || action.text || ""}`
+      const sig = action && (!["scroll_down", "scroll_up", "wait_ms", "press_key", "switch_tab"].includes(action.type) || repeatKey)
+        ? `${action.type}:${action.targetId || action.url || action.key || action.title || action.text || ""}`
         : "";
       g.repeat = sig && g.repeat?.sig === sig ? { sig, n: g.repeat.n + 1 } : { sig, n: 1 };
-      if (g.repeat.n >= 3) {
+      if (g.repeat.n >= 4) {
         g.trace?.add("repeat", { sig, n: g.repeat.n });
-        if (g.repeat.n >= 5) return this._endGoal(g, "failed", `kept repeating "${step.description || action?.label}"`);
+        if (g.repeat.n >= 6) return this._endGoal(g, "failed", `kept repeating "${step.description || action?.label}"`);
         note = `You've now chosen "${step.description || action?.label}" ${g.repeat.n} times in a row without moving on. If it opened a menu, the menu's items are in the element list: pick one. Otherwise do something else.`;
         continue;
       }
@@ -985,14 +1003,23 @@ export class Controller extends EventEmitter {
         note = `Your last choice was invalid: ${error}. Choose again from the element list.`;
         continue;
       }
-      const kind = code !== undefined ? "code" : fill !== undefined ? "fill" : actionKind(action);
-      const entry = { text: step.description || action?.label || (code !== undefined ? "run page steps" : "fill the form"), kind, status: "running" };
+      const kind = skill ? "skill" : code !== undefined ? "code" : fill !== undefined ? "fill" : actionKind(action);
+      const entry = { text: step.description || action?.label || (skill ? `run flow "${skill.name}"` : code !== undefined ? "run page steps" : "fill the form"), kind, status: "running" };
       // a step that needed a strong model says so, and why: the panel shows it on the step
       if (r.hard) {
         entry.model = r.model;
         entry.why = r.why;
       }
       if (action) entry.record = stepFromAction(action, r.snap, step.risky);
+      if (skill) {
+        g.steps.push(entry);
+        this._emitGoal(g, "running");
+        await this._runSkillStep(g, entry, skill);
+        if (g.cancelled) return;
+        this._emitGoal(g, "running");
+        await this.refreshSnapshot().catch(() => {});
+        continue;
+      }
       if (code !== undefined) {
         g.steps.push(entry);
         this._emitGoal(g, "running");
@@ -1055,6 +1082,81 @@ export class Controller extends EventEmitter {
       }
       this._emitGoal(g, "running");
       await this._runGoalStep(g, entry, action);
+    }
+  }
+
+  /** Replay one of the user's saved flows directly from inside a goal (enforcing safety rules). */
+  async _runSkillStep(g, entry, { name, values = "" }) {
+    const flow = listCommands().find((c) => c.name === normalizeName(name) && Array.isArray(c.recipe) && c.recipe.length);
+    if (!flow) {
+      entry.status = "fail";
+      entry.detail = `no saved flow named "${name}"`;
+      g.done.push({ description: entry.text, outcome: `failed: no saved flow named "${name}"` });
+      return;
+    }
+    const bound = bindSlots(flow.recipe, values);
+    const vals = bound.values || {};
+    const val = (s) => (s.slot ? vals[s.slot] ?? s.value : s.value);
+    let ran = 0;
+    const total = flow.recipe.length;
+    try {
+      for (const s of flow.recipe) {
+        if (g.cancelled) return;
+        if (s.kind === "fill") {
+          const r2 = await replayFill(this, s.fields.map((f) => ({ label: f.label, value: f.slot ? vals[f.slot] ?? f.value : f.value })));
+          const ok = r2.filled.filter((f) => !f.error);
+          if (!ok.length) throw new Error(`flow "${flow.name}" step ${ran + 1} couldn't fill fields`);
+          g.unsavedForm = true;
+          ran++;
+          continue;
+        }
+        let act;
+        if (s.match) {
+          const snap = await this.refreshSnapshot();
+          const el = findElement(snap.elements, s.match);
+          if (!el) throw new Error(`flow "${flow.name}" step ${ran + 1} couldn't find "${s.label}" on the page`);
+          const rule = isForbidden(el, g.forbidden);
+          if (rule) throw new Error(`refused in flow "${flow.name}": you said not to click "${rule}"`);
+          if (DISCARDS.test(el.text || "")) throw new Error(`flow "${flow.name}" stopped before "${el.text}" (discards work — use click so the user is asked)`);
+          if (s.risky && !g.autoApprove) {
+            throw new Error(`flow "${flow.name}" paused after ${ran}/${total} steps before risky "${s.label}" — use click so the user is asked first`);
+          }
+          act = s.kind === "click"
+            ? { type: "click_element", targetId: el.id, label: s.label }
+            : s.kind === "type"
+            ? { type: "type_into_field", targetId: el.id, text: val(s), submit: Boolean(s.submit), label: s.label }
+            : { type: "select_option", targetId: el.id, text: val(s), label: s.label };
+        } else {
+          if (s.risky && !g.autoApprove) {
+            throw new Error(`flow "${flow.name}" paused after ${ran}/${total} steps before risky "${s.label}" — use click so the user is asked first`);
+          }
+          act = s.kind === "navigate" ? { type: "navigate_url", url: s.url, label: s.url }
+            : s.kind === "enter" ? { type: "press_enter", label: "press Enter" }
+            : s.kind === "back" ? { type: "go_back", label: "go back" }
+            : s.kind === "wait" ? { type: "wait_ms", ms: s.ms || 1500, label: "wait" }
+            : s.kind === "new_tab" ? { type: "open_new_tab", url: s.url, label: s.label }
+            : s.kind === "close_tab" ? { type: "close_tab", label: s.label }
+            : s.kind === "screenshot" ? { type: "take_screenshot", fullPage: s.fullPage, label: s.label }
+            : s.kind === "key" ? { type: "press_key", key: s.key, label: s.label }
+            : s.kind === "switch_tab" ? { type: "switch_tab", title: s.title, label: s.label }
+            : { type: s.kind, amount: "page", label: s.label };
+        }
+        const { ok, res } = await this._runAction(this.tasks.place(act), { via: "goal", said: describeStep(s, vals) });
+        if (!ok) throw new Error(`flow "${flow.name}" step ${ran + 1} failed: ${res?.detail || "unknown error"}`);
+        if (act.type === "click_element" || act.type === "press_enter") g.unsavedForm = false;
+        ran++;
+      }
+      entry.status = "ok";
+      entry.detail = `ran ${ran}/${total} steps of "${flow.name}"`;
+      g.trace?.add("skill", { name: flow.name, ran, total, ok: true });
+      (g.sigs ||= []).push(`skill|${flow.name}|${values}`);
+      g.done.push({ description: entry.text, outcome: `ran saved flow "${flow.name}" (${ran}/${total} steps, now at ${this.browser.currentUrl?.() || ""})` });
+    } catch (err) {
+      const msg = String(err?.message || err);
+      entry.status = "fail";
+      entry.detail = msg.slice(0, 120);
+      g.trace?.add("skill", { name: flow.name, ran, total, ok: false, error: msg });
+      g.done.push({ description: entry.text, outcome: `failed: ${msg}` });
     }
   }
 
