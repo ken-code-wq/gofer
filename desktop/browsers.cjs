@@ -33,6 +33,8 @@ const PROFILE_ROOT = path.join(os.homedir(), ".gofer", "profiles");
 const SKIP_COPY = new Set([
   "Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache",
   "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "Crashpad", "CacheStorage",
+  "Service Worker", "IndexedDB", "File System", "blob_storage", "WebStorage",
+  "Shared Dictionary", "Sessions", "Sessions_Encrypted", "MediaDeviceSalts",
   "SingletonLock", "SingletonSocket", "SingletonCookie", "LOCK", "Lockfile",
 ]);
 const slugOf = (s) =>
@@ -101,8 +103,25 @@ function createProfile(b, name = "") {
   return { id: slug, name: label, dir };
 }
 
-/** Copy a real Chrome/Edge profile into a separate Gofer user-data-dir (skips caches & lock files). */
-function cloneNativeProfile(b, nativeDir, name = "") {
+/** Copy one file or folder asynchronously (APFS copy-on-write on macOS = instant, zero main-thread lag). */
+async function copyItemAsync(srcPath, destPath) {
+  if (process.platform === "darwin") {
+    const r = await run("cp", ["-cR", srcPath, destPath], 30000);
+    if (r.ok) return;
+  }
+  await fs.promises.cp(srcPath, destPath, {
+    recursive: true,
+    errorOnExist: false,
+    force: true,
+    filter: (p) => {
+      const base = path.basename(p);
+      return !SKIP_COPY.has(base) && !base.endsWith(".tmp");
+    },
+  }).catch(() => {});
+}
+
+/** Copy a real Chrome/Edge profile into a separate Gofer user-data-dir asynchronously (skips caches & lock files). */
+async function cloneNativeProfile(b, nativeDir, name = "") {
   if (!b.userDataDir) throw new Error(`${b.name} has no native profile directory to copy`);
   const src = path.join(b.userDataDir, nativeDir);
   if (!fs.existsSync(src)) throw new Error(`Profile "${nativeDir}" not found`);
@@ -110,18 +129,16 @@ function cloneNativeProfile(b, nativeDir, name = "") {
   const slug = uniqueSlug(b.id, label);
   const dir = path.join(PROFILE_ROOT, `${b.id}--${slug}`);
   const destDefault = path.join(dir, "Default");
-  fs.mkdirSync(destDefault, { recursive: true });
-  fs.cpSync(src, destDefault, {
-    recursive: true,
-    errorOnExist: false,
-    force: true,
-    filter: (p) => {
-      const base = path.basename(p);
-      if (SKIP_COPY.has(base) || base.endsWith(".tmp")) return false;
-      return true;
-    },
-  });
-  fs.writeFileSync(path.join(dir, "gofer-profile.json"), JSON.stringify({ name: label, source: nativeDir, createdAt: new Date().toISOString() }, null, 2));
+  await fs.promises.mkdir(destDefault, { recursive: true });
+  const entries = await fs.promises.readdir(src, { withFileTypes: true });
+  // Copy top-level entries in small parallel batches so Electron's UI stays completely responsive.
+  const wanted = entries.filter((e) => !SKIP_COPY.has(e.name) && !e.name.endsWith(".tmp"));
+  for (let i = 0; i < wanted.length; i += 6) {
+    await Promise.all(
+      wanted.slice(i, i + 6).map((e) => copyItemAsync(path.join(src, e.name), path.join(destDefault, e.name))),
+    );
+  }
+  await fs.promises.writeFile(path.join(dir, "gofer-profile.json"), JSON.stringify({ name: label, source: nativeDir, createdAt: new Date().toISOString() }, null, 2));
   return { id: slug, name: label, dir };
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -255,13 +272,13 @@ async function connect(b, { prev = null, profile = null, allowRestart = false, o
     };
   }
 
-  const resolveSeparate = () => {
+  const resolveSeparate = async () => {
     if (profile?.kind === "new") return createProfile(b, profile.name);
     if (profile?.kind === "native") {
       const existing = listProfiles(b).gofer.find((g) => g.source === profile.dir);
       if (existing) return existing;
       onProgress(`Copying "${profile.name || profile.dir}" into a Gofer profile…`);
-      return cloneNativeProfile(b, profile.dir, profile.name);
+      return await cloneNativeProfile(b, profile.dir, profile.name);
     }
     if (profile?.kind === "gofer" && profile.dir) return { id: profile.id || "default", name: profile.name || "Gofer profile", dir: profile.dir };
     if (prev?.profileDir && fs.existsSync(prev.profileDir)) {
@@ -271,7 +288,7 @@ async function connect(b, { prev = null, profile = null, allowRestart = false, o
   };
 
   const startSeparate = async () => {
-    const prof = resolveSeparate();
+    const prof = await resolveSeparate();
     const profileDir = prof.dir;
     fs.mkdirSync(profileDir, { recursive: true });
     // If a Gofer-profile instance of this browser is already open (e.g. from an earlier switch),
