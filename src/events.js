@@ -113,18 +113,18 @@ export function classifyEvent(method, params = {}) {
 const SESSIONS = new WeakMap(); // page -> { session, entries, seq, pending }
 
 function push(rec, e) {
-  if (!e) return;
-  rec.entries.push({ ...e, seq: ++rec.seq, at: Date.now() });
+  if (!e) return null;
+  const entry = { ...e, seq: ++rec.seq, at: Date.now() };
+  rec.entries.push(entry);
   if (rec.entries.length > MAX) rec.entries.splice(0, rec.entries.length - MAX);
+  return entry;
 }
 
 /** Record one DevTools notification on a tab (no-op when that tab isn't being listened to). */
 export function recordEvent(page, method, params = {}) {
   const rec = SESSIONS.get(page);
   if (!rec) return null;
-  const e = classifyEvent(method, params);
-  push(rec, e);
-  return e;
+  return push(rec, classifyEvent(method, params));
 }
 
 const withTimeout = (p, ms, fallback = null) =>

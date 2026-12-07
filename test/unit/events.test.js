@@ -65,3 +65,28 @@ test("a step's events, from a mark, deduped and capped", async () => {
   assert.equal(eventText(["a", "b"]), "a; b");
   assert.equal(eventText([]), "");
 });
+
+test("loadingFinished appends the server's error body onto the recorded event", async () => {
+  const listeners = new Map();
+  const session = {
+    on: (ev, fn) => listeners.set(ev, fn),
+    send: async (method) => {
+      if (method === "Network.getResponseBody") return { body: JSON.stringify({ message: "Selling price must be positive" }), base64Encoded: false };
+      return {};
+    },
+    detach: async () => {},
+  };
+  const page = { context: () => ({ newCDPSession: async () => session }), once: () => {} };
+  await ensureEvents(page);
+  const m = markEvents(page);
+  listeners.get("Network.responseReceived")({
+    requestId: "r42",
+    type: "Fetch",
+    response: { status: 422, url: "https://example.com/api/save", mimeType: "application/json" },
+  });
+  listeners.get("Network.loadingFinished")({ requestId: "r42" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(eventsSince(page, m), [
+    'HTTP 422 for fetch request example.com/api/save (application/json) — the server said: "Selling price must be positive"',
+  ]);
+});
