@@ -55,7 +55,7 @@ The panel has two modes (<kbd>Tab</kbd> switches):
 
 | | |
 |---|---|
-| **Tasks** | "add the first three results to my queue", "find the cheapest flight to Lisbon on the 14th": the agent looks at the page, acts, and repeats until a final check agrees it's done. Multi-item tasks get a checklist, so nothing is done twice or skipped. |
+| **Tasks** | "add the first three results to my queue", "find the cheapest flight to Lisbon on the 14th": the agent looks at the page, acts, and repeats until a final check agrees it's done. Multi-item tasks get a checklist, so nothing is done twice or skipped. A task also keeps its own notebook — values typed, what the page said, and codes or totals seen before it switches tabs — so it never has to look the same thing up twice. |
 | **Questions** | About the page, several tabs at once ("which of my tabs has the cheapest flight?"), or the web. YouTube answers cite the time in the video, PDFs cite the page, and web answers name their sources. |
 | **Your tabs stay yours** | The header shows the tab the agent is working in. When a task would take the tab you're looking at to another site, it opens a background tab instead (**Show** brings it forward). **Go back to where I was** undoes the tab changes a request made. |
 | **Queue & take over** | Messages sent while a task runs wait their turn; questions are answered alongside it. **Take over** pauses the task so you can log in or solve a captcha, then **Hand back**. |

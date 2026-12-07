@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Values no longer go missing mid-task (`src/notebook.js`).** The step history clipped older steps to their first 90 characters, which is where a page's confirmation or error was *not* (it lives at the end) — and a tab's page text vanished as soon as the agent switched away from it. The Gmail OTP hunt was one instance of that class. Now:
+  - older steps are clipped from both ends, so "the page said: …" survives;
+  - Gofer keeps its own **task notebook**: every value typed or filled (with its label), every confirmation and error the page showed, every download and server error, and the code-like lines (one-time codes, totals, order numbers) on a page just before the agent leaves it or closes its tab. It is shown on every step as *What you know from this task*, deduped and capped, so the same information is never looked up twice;
+  - filled fields from a saved flow are recorded there too.
+
 ## 0.7.0 — 2026-12-07
 
 ### Added

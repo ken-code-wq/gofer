@@ -31,6 +31,7 @@ import { HANDBACK_NOTE } from "./takeover.js";
 import { logLine, TaskTrace } from "./tracelog.js";
 import { parseMedia, runMedia, mediaState, stateText } from "./media.js";
 import { forbiddenClicks, isForbidden, forbidNote, DISCARDS } from "./forbid.js";
+import { addFacts, pageFacts } from "./notebook.js";
 import { botCheckInPage, classifyBlock, noteBlocked, blockedSites, isBlocked, namedIn, blockNote, blockedHint } from "./blocked.js";
 
 /** Short action kind for step icons in the UI. */
@@ -673,7 +674,7 @@ export class Controller extends EventEmitter {
     if (this.chain) this._endChain("cancelled", "new goal");
     const start = this.browser.page ? { url: this.browser.page.url(), title: "" } : null;
     if (start) this.browser.page.title().then((t) => (start.title = t)).catch(() => {});
-    const g = { goal, context, another, start, thread: this.thread, steps: [], done: [], recipe: [], awaiting: null, cancelled: false, autoApprove: false, invalid: 0, at: Date.now() };
+    const g = { goal, context, another, start, thread: this.thread, steps: [], done: [], facts: [], recipe: [], awaiting: null, cancelled: false, autoApprove: false, invalid: 0, at: Date.now() };
     this.goal = g;
     g.trace = new TaskTrace(goal, { context, startUrl: start?.url || "" });
     // sites that blocked us lately are skipped, unless the request names them
@@ -722,7 +723,7 @@ export class Controller extends EventEmitter {
   _replay(saved) {
     if (this.chain) this._endChain("cancelled", "new command");
     if (this.goal) this._endGoal(this.goal, "cancelled", "new command");
-    const g = { goal: saved.text, replay: saved, values: saved.values || {}, i: 0, context: "", thread: this.thread, steps: [], done: [], awaiting: null, cancelled: false, autoApprove: false, at: Date.now() };
+    const g = { goal: saved.text, replay: saved, values: saved.values || {}, i: 0, context: "", thread: this.thread, steps: [], done: [], facts: [], awaiting: null, cancelled: false, autoApprove: false, at: Date.now() };
     this.goal = g;
     this._log("info", `replaying "${saved.name}" (${saved.recipe.length} steps, no model)`);
     this._emitGoal(g, "running");
@@ -871,6 +872,7 @@ export class Controller extends EventEmitter {
           itemsDone: g.itemsDone,
           rules,
           scratch: g.scratch || [],
+          facts: g.facts || [],
           // background searches and page reads show up as steps, like browser actions
           onResearch: (res) => {
             if (g.cancelled || res.detail === "already done") return; // a repeat the model was told off for: not news to the user
@@ -915,7 +917,7 @@ export class Controller extends EventEmitter {
       }
       if (step.status === "done") {
         // second opinion: does the page really show the goal is complete?
-        const v = await verifyGoal(this, g.goal, g.done, g.context, g.start, { items: g.items, itemsDone: g.itemsDone }).catch(() => ({ complete: true }));
+        const v = await verifyGoal(this, g.goal, g.done, g.context, g.start, { items: g.items, itemsDone: g.itemsDone, facts: g.facts || [] }).catch(() => ({ complete: true }));
         g.trace?.add("verify", v);
         if (g.cancelled) return;
         if (!v.complete) {
@@ -1044,6 +1046,8 @@ export class Controller extends EventEmitter {
         if (r2.submitted) g.unsavedForm = false;
         if (r2.records?.length && g.recipe && !g.replay) g.recipe.push(...r2.records);
         const outcome = `${r2.outcome}${evs.length ? `; ${evs.join("; ")}` : ""}`;
+        if (r2.notes?.length) g.facts = addFacts(g.facts, r2.notes);
+        if (evs.length) g.facts = addFacts(g.facts, evs.filter((t) => /download started|box:|HTTP \d{3}/i.test(t)));
         g.trace?.add("code", { code, ok: r2.ok, refused: r2.refused, detail: r2.detail, outcome, events: evs.length ? evs : undefined });
         (g.sigs ||= []).push(`code|${(r2.notes?.join(",") || code.trim()).slice(0, 80)}`);
         g.done.push({ description: entry.text, outcome });
@@ -1068,6 +1072,7 @@ export class Controller extends EventEmitter {
           const rec = stepFromFill(r2.filled);
           if (rec) g.recipe.push(rec);
           entry.detail = ok.map((f) => `${f.label}: ${f.value}`).join(" · ").slice(0, 160);
+          g.facts = addFacts(g.facts, ok.map((f) => `${f.label}: ${f.value}`));
           (g.sigs ||= []).push(`fill|form|${fill}`);
           g.done.push({ description: entry.text, outcome: `filled ${ok.length} field(s): ${entry.detail}${r2.missing.length ? `; no field for ${r2.missing.join(", ")}` : ""}. NOT submitted yet` });
         } catch (err) {
@@ -1115,6 +1120,7 @@ export class Controller extends EventEmitter {
           const r2 = await replayFill(this, s.fields.map((f) => ({ label: f.label, value: f.slot ? vals[f.slot] ?? f.value : f.value })));
           const ok = r2.filled.filter((f) => !f.error);
           if (!ok.length) throw new Error(`flow "${flow.name}" step ${ran + 1} couldn't fill fields`);
+          g.facts = addFacts(g.facts, ok.map((f) => `${f.label}: ${f.value}`));
           g.unsavedForm = true;
           ran++;
           continue;
@@ -1152,6 +1158,7 @@ export class Controller extends EventEmitter {
         }
         const { ok, res } = await this._runAction(this.tasks.place(act), { via: "goal", said: describeStep(s, vals) });
         if (!ok) throw new Error(`flow "${flow.name}" step ${ran + 1} failed: ${res?.detail || "unknown error"}`);
+        if (["type_into_field", "select_option"].includes(act.type) && act.text) g.facts = addFacts(g.facts, [`${act.label}: ${act.text}`]);
         if (act.type === "click_element" || act.type === "press_enter") g.unsavedForm = false;
         ran++;
       }
@@ -1189,6 +1196,24 @@ export class Controller extends EventEmitter {
     return blockNote(b);
   }
 
+  /**
+   * Before the agent leaves a page, keep what only that page is showing: a one-time code, a total, an
+   * order number. Switching tabs is how the Gmail OTP vanished mid-task — the page is still open
+   * here, so read it now and carry the line in the task's facts.
+   */
+  async _keepPageFacts(g, page = null) {
+    const p = page || this.browser.page;
+    if (!p || p.isClosed?.()) return;
+    const text = await Promise.race([
+      p.evaluate(() => document.body?.innerText || "").catch(() => ""),
+      new Promise((r) => setTimeout(() => r(""), 1200)),
+    ]);
+    const lines = pageFacts(text, 3);
+    if (!lines.length) return;
+    g.facts = addFacts(g.facts, lines.map((t) => `seen on ${siteKey(p.url())}: ${t}`));
+    g.trace?.add("facts", { from: p.url(), lines });
+  }
+
   /** One goal step, with a watchdog: a step that hangs (a frozen page) fails after 45 s instead of blocking everything. */
   async _runGoalStep(g, entry, action) {
     let timer;
@@ -1207,6 +1232,8 @@ export class Controller extends EventEmitter {
 
   async _runGoalStepInner(g, entry, action) {
     if (action.type === "click_element" || action.type === "press_enter") g.unsavedForm = false;
+    // about to leave this page (or the tab): keep what only it is showing
+    if (["switch_tab", "close_tab", "navigate_url", "go_back", "open_new_tab"].includes(action.type)) await this._keepPageFacts(g);
     const page = this.browser.page;
     // Listen before the action: the browser reports an alert, a download, a new tab or a refused
     // request (with the server's own reason) as it happens, and that's the step's real outcome.
@@ -1261,6 +1288,14 @@ export class Controller extends EventEmitter {
     // on a page with a video, where it is now: shows whether a seek / play / "next video" worked
     const media = ok && after && !after.isClosed() ? await evalIn(after, mediaState, null) : null;
     const message = `${said.length ? `; the page said: ${said.map((t) => `"${t}"`).join(", ")}` : ""}${evs.length ? `; ${evs.join("; ")}` : ""}${media ? `; video: ${stateText(media)}` : ""}`;
+    // what this step established, kept for the steps after it (the history and the page text don't last)
+    g.facts = addFacts(g.facts, [
+      ...said.map((t) => `the page said: "${t}"`),
+      ...evs.filter((t) => /download started|box:|HTTP \d{3}/i.test(t)),
+      ...(ok && action.type === "type_into_field" && action.text ? [`${action.label || "a field"}: ${action.text}`] : []),
+      ...(ok && action.type === "select_option" && action.text ? [`${action.label || "a dropdown"}: ${action.text}`] : []),
+      ...(/now (?:not )?checked/.test(clicked) ? [`${action.label} is now ${/now not checked/.test(clicked) ? "not checked" : "checked"}`] : []),
+    ]);
     g.done.push({ description: entry.text, outcome: ok ? (clicked ? `${clicked}; ` : "") + (unchanged ? `done, but the page unchanged (still ${url.slice(0, 120)})${message}` : `done (now at ${url.slice(0, 120)}${title ? ` "${title.slice(0, 80)}"` : ""}${message})`) : `failed: ${res.detail}${message}` });
     if (said.length) entry.detail = `${clicked ? `${clicked} · ` : ""}${said[0]}`.slice(0, 100);
     else if (evs.length) entry.detail = `${clicked ? `${clicked} · ` : ""}${evs[0]}`.slice(0, 100);

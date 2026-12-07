@@ -13,6 +13,7 @@ import { encodeElement } from "./jev.js";
 import { toHttpUrl } from "./spans.js";
 import { resolveSecrets } from "./secrets.js";
 import { notesForPrompt } from "./sitenotes.js";
+import { factsPrompt, briefStep } from "./notebook.js";
 import { readPage, readingText, citeHint, citeNote, readTabs, tabsText, kindName } from "./pagetext.js";
 import { HELPERS } from "./codetool.js";
 import { listCommands } from "./store.js";
@@ -417,6 +418,8 @@ const GOAL_CORE =
   "(switch_tab with its number) or close the current tab (close_tab) whenever the goal calls for it. Opening a new tab " +
   "leaves the user's other tabs untouched, so prefer it when asked for a new tab. " +
   "If site notes are given, they are tips learned on earlier visits to that site: follow them when they fit, but trust the current page. " +
+  "If 'What you know from this task' lists a value — a one-time code, an amount, an order number, a name you typed — use it exactly as " +
+  "written; never go back to another tab or page to look it up again. " +
   "Each turn only shows the CURRENT tab: before switching tabs or leaving a page after reading something you'll need (an OTP/login code, price, order number, or text), put it in the tool's 'remember' field so it stays in your Notes on the next step. " +
   "If an action didn't change the page (the step says 'page unchanged'), don't repeat it: try a different control, " +
   "a shortcut or a direct link. " +
@@ -632,9 +635,8 @@ function historyText(done) {
   const keepFull = new Set(research.slice(-3));
   // the last steps in full; earlier ones in short (every step is sent again each turn, so they add up)
   const recent = done.length - 8;
-  const short = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
   return done
-    .map((d, i) => `${i + 1}. ${d.description} → ${d.research ? (keepFull.has(i) ? d.outcome : short(d.outcome, 300)) : i < recent ? short(d.outcome, 90) : d.outcome}`)
+    .map((d, i) => `${i + 1}. ${d.description} → ${d.research ? (keepFull.has(i) ? d.outcome : briefStep(d.outcome, 300)) : i < recent ? briefStep(d.outcome, 220) : d.outcome}`)
     .join("\n");
 }
 
@@ -777,7 +779,7 @@ export async function resolveFollowUp(context, text) {
 }
 
 /** A second opinion before declaring a goal done: does the page actually show it's complete? */
-export async function verifyGoal(controller, goal, done, context = "", start = null, { items = [], itemsDone = [] } = {}) {
+export async function verifyGoal(controller, goal, done, context = "", start = null, { items = [], itemsDone = [], facts = [] } = {}) {
   const ctx = await pageContext(controller, { question: goal, video: aboutContent(goal) });
   const history = historyText(done);
   const r = await ask({
@@ -794,7 +796,7 @@ export async function verifyGoal(controller, goal, done, context = "", start = n
       "count an item as done when a step did it and either the page confirmed it (the step says 'the page said: …') or the " +
       "step plainly did it (e.g. clicked 'Add to queue' for that item). Don't ask for items to be redone just because the " +
       "current page doesn't show them. If the goal asks for a different result than before, the page must show a different one than those already given.",
-    text: `${withContext(context)}${withNotes(notesForPrompt({ url: ctx.snap.url, goal }))}Goal: ${goal}\n\n${checklistText(items, itemsDone)}Started on: ${start ? `${start.url} (${start.title})` : "unknown"}\n\nSteps taken:\n${history}\n\nCurrent page:\n${ctx.description}`,
+    text: `${withContext(context)}${withNotes(notesForPrompt({ url: ctx.snap.url, goal }))}${factsPrompt(facts)}Goal: ${goal}\n\n${checklistText(items, itemsDone)}Started on: ${start ? `${start.url} (${start.title})` : "unknown"}\n\nSteps taken:\n${history}\n\nCurrent page:\n${ctx.description}`,
     images: ctx.images,
     schema: VERIFY_SCHEMA,
     hard: true,
@@ -841,7 +843,7 @@ export function hardness({ snap = null, done = [], note = "", rules = "" } = {})
  * searches and page reads happen right here, in the background, and are added to `done`
  * (reported through `onResearch`); this returns once the model picks a browser step or finishes.
  */
-export async function nextGoalStep(controller, goal, done, note = "", context = "", { onResearch, items = [], itemsDone = [], rules = "", scratch = [] } = {}) {
+export async function nextGoalStep(controller, goal, done, note = "", context = "", { onResearch, items = [], itemsDone = [], rules = "", scratch = [], facts = [] } = {}) {
   const ctx = await pageContext(controller, { question: goal, video: aboutContent(goal) });
   const tabs = await goalTabs(controller.browser).catch(() => []);
   const tabLines = tabs.map((t) => `  ${t.n}. ${(t.title || "(untitled)").slice(0, 80)} (${t.url.slice(0, 120)})${t.current ? " ← current" : ""}${t.shown ? " (user is looking at this)" : ""}`);
@@ -860,7 +862,7 @@ export async function nextGoalStep(controller, goal, done, note = "", context = 
     const flowsText = savedFlowsPrompt();
     const scratchText = scratch?.length ? `Notes you saved earlier in this task:\n${scratch.map((s) => `  - ${s}`).join("\n")}\n\n` : "";
     const limitNote = canResearch ? "" : "\nNote: no more web searches or page reads for this goal; act on the page or finish.\n";
-    const text = `${withContext(context)}${withNotes(notes)}${flowsText}${scratchText}Goal: ${goal}\n\n${checklistText(items, itemsDone)}${items.length ? "\n" : ""}Steps taken so far:\n${historyText(done)}\n${note ? `\nNote: ${note}\n` : ""}${limitNote}\nOpen tabs:\n${tabLines.join("\n") || "  (only this one)"}\n\nCurrent page:\n${ctx.description}`;
+    const text = `${withContext(context)}${withNotes(notes)}${flowsText}${scratchText}${factsPrompt(facts)}Goal: ${goal}\n\n${checklistText(items, itemsDone)}${items.length ? "\n" : ""}Steps taken so far:\n${historyText(done)}\n${note ? `\nNote: ${note}\n` : ""}${limitNote}\nOpen tabs:\n${tabLines.join("\n") || "  (only this one)"}\n\nCurrent page:\n${ctx.description}`;
     let steps;
     let calls;
     try {
