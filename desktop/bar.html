@@ -1240,7 +1240,11 @@
 
   /** The server's task state: which message runs, which wait, take over, background, undo. */
   function applyQueue(q) {
+    const wasYours = queue?.paused?.state === "paused";
     queue = q || null;
+    // the agent handed the browser to you (a QR code, your phone, a captcha): tell you even if you're in another app
+    if (!wasYours && q?.paused?.state === "paused" && q.paused.reason === "need_user" && !document.hasFocus())
+      window.bar.notify?.("Gofer needs you", q.paused.message || "The page needs you. Hand back when you're done.");
     const waiting = new Set((q?.queued || []).map((x) => x.id));
     const side = new Set((q?.side || []).map((x) => x.id));
     if (current && waiting.has(current.id)) { current.status = "queued"; current = null; }
