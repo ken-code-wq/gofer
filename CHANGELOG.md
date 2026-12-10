@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Fixed
+- **Stuck on a step only you can do, it hands over instead of failing.** A Gmail recovery task found the address, got the code from your inbox and entered it, then reached Google's "Scan the QR code with your phone" check. It clicked "Try another way" six times (each time Google showed "This may take a few moments" and came straight back), and the repeat guard failed the task. Now:
+  - a page only you can pass (a QR code to scan, "Check your phone", a passkey or security key) hands the browser to you at once, saying what to do;
+  - the repeat guard and the round-in-circles check hand over to you (twice per task at most) before they fail;
+  - choosing the same thing again from the page it led back to is pointed out to the model, which is told it can ask you;
+  - when Gofer hands over and the panel isn't in front, you get a macOS notification.
 - **Values no longer go missing mid-task (`src/notebook.js`).** The step history clipped older steps to their first 90 characters, which is where a page's confirmation or error was *not* (it lives at the end) — and a tab's page text vanished as soon as the agent switched away from it. The Gmail OTP hunt was one instance of that class. Now:
   - older steps are clipped from both ends, so "the page said: …" survives;
   - Gofer keeps its own **task notebook**: every value typed or filled (with its label), every confirmation and error the page showed, every download and server error, and the code-like lines (one-time codes, totals, order numbers) on a page just before the agent leaves it or closes its tab. It is shown on every step as *What you know from this task*, deduped and capped, so the same information is never looked up twice;
