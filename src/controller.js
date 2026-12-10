@@ -32,7 +32,7 @@ import { logLine, TaskTrace } from "./tracelog.js";
 import { parseMedia, runMedia, mediaState, stateText } from "./media.js";
 import { forbiddenClicks, isForbidden, forbidNote, DISCARDS } from "./forbid.js";
 import { addFacts, pageFacts } from "./notebook.js";
-import { botCheckInPage, classifyBlock, noteBlocked, blockedSites, isBlocked, namedIn, blockNote, blockedHint } from "./blocked.js";
+import { botCheckInPage, classifyBlock, personStep, noteBlocked, blockedSites, isBlocked, namedIn, blockNote, blockedHint } from "./blocked.js";
 
 /** Short action kind for step icons in the UI. */
 function actionKind(action) {
@@ -123,6 +123,16 @@ export const isRetry = (t) => /^(?:(?:ok|okay|no|hmm)[,.!]?\s*)?(?:please\s+)?(?
 /** "another one", "no, a different one", "something else", "next one", "try another" */
 export const isAnotherOne = (t) =>
   /^(?:(?:no|nah|nope|ok|okay|hmm|great|nice|thanks)\b[,.!]?\s*)?(?:please[,!]?\s*)?(?:(?:give me|show me|play|find|try|get|do|pick|tell me|suggest)\s+)?(?:another(?:\s+(?!tab\b|window\b)\w+)?|a different(?:\s+\w+)?|different one|something else|(?:the\s+)?next one|not (?:that|this) one|one more|a new one)(?:[,!]?\s*please)?[.!]?$/i.test(String(t || "").trim());
+
+/** A page's address without its query and hash: Google's sign-in pages change ?cid= on every visit. */
+function pagePath(url) {
+  try {
+    const u = new URL(url);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return String(url || "");
+  }
+}
 
 export class Controller extends EventEmitter {
   /**
@@ -842,6 +852,7 @@ export class Controller extends EventEmitter {
       const loop = stuckOn(g.sigs || [], { tickedAt: g.tickedAt ?? -1 });
       if (loop) {
         g.trace?.add("stuck", { steps: loop });
+        if (this._handOver(g, "going round in circles", "I'm going round in circles here. If the page needs you (your phone, a QR code, a captcha), do that, or get it past the bit I'm stuck on, then hand back.")) continue;
         return this._endGoal(g, "failed", `it kept going round in circles: ${loop.map((x) => x.split("|").filter(Boolean).slice(1).join(" ")).join(" → ").slice(0, 200)}`);
       }
       // a long task checks in now and then, so it can't use up your AI quota without you knowing
@@ -855,6 +866,10 @@ export class Controller extends EventEmitter {
       }
       const blocked = await this._botCheck(g);
       if (blocked) note = note ? `${note} ${blocked}` : blocked;
+      // a step only you can do (scan a QR code with your phone, approve a sign-in): ask now, don't click around it
+      const person = await this._personStep(g);
+      if (person && this._handOver(g, `${person.site} wants a person`, `${person.site[0].toUpperCase()}${person.site.slice(1)} needs you: ${person.ask}, then hand back.`)) continue;
+      if (person) note = note ? `${note} Only the user can get past this page (${person.ask}).` : `Only the user can get past this page (${person.ask}).`;
       let r;
       try {
         if (g.steers?.length) {
@@ -979,13 +994,23 @@ export class Controller extends EventEmitter {
       const sig = action && (!["scroll_down", "scroll_up", "wait_ms", "press_key", "switch_tab"].includes(action.type) || repeatKey)
         ? `${action.type}:${action.targetId || action.url || action.key || action.title || action.text || ""}`
         : "";
-      g.repeat = sig && g.repeat?.sig === sig ? { sig, n: g.repeat.n + 1 } : { sig, n: 1 };
+      // chosen again from the same page it was chosen on last time: whatever it did, it led straight back here
+      // (Google's "Try another way" on its QR-code check goes to a "This may take a few moments" page and back)
+      const from = pagePath(r.snap?.url);
+      const back = sig && g.repeat?.sig === sig && g.repeat.from === from;
+      g.repeat = sig && g.repeat?.sig === sig ? { sig, n: g.repeat.n + 1, from } : { sig, n: 1, from };
+      const what = step.description || action?.label;
+      const onlyYou = "if only the user can get past this page (their phone, a QR code, a captcha, a code they have), finish with need_user and say what they need to do.";
       if (g.repeat.n >= 4) {
         g.trace?.add("repeat", { sig, n: g.repeat.n });
-        if (g.repeat.n >= 6) return this._endGoal(g, "failed", `kept repeating "${step.description || action?.label}"`);
-        note = `You've now chosen "${step.description || action?.label}" ${g.repeat.n} times in a row without moving on. If it opened a menu, the menu's items are in the element list: pick one. Otherwise do something else.`;
+        if (g.repeat.n >= 6) {
+          if (this._handOver(g, `kept repeating "${what}"`, `I'm stuck: I tried "${what}" ${g.repeat.n} times and the page didn't move on. If it needs you (your phone, a QR code, a captcha), do that, or get it past this bit, then hand back.`)) continue;
+          return this._endGoal(g, "failed", `kept repeating "${what}"`);
+        }
+        note = `You've now chosen "${what}" ${g.repeat.n} times in a row without moving on. If it opened a menu, the menu's items are in the element list: pick one. Otherwise do something else; ${onlyYou}`;
         continue;
       }
+      if (back && g.repeat.n >= 2) note = `Last time you chose "${what}" on this page, you ended up back here: it doesn't get past this page. Don't count on it working now; ${onlyYou}`;
       if (!error && ["navigate_url", "open_new_tab"].includes(action?.type) && isBlocked(action.url) && !namedIn(`${g.goal} ${g.context}`, siteKey(action.url))) {
         // don't keep knocking on a site that blocked us: that's how a block gets longer
         g.trace?.add("skipped", { url: action.url, why: "blocked site" });
@@ -1180,6 +1205,36 @@ export class Controller extends EventEmitter {
    * Is the agent's tab showing a bot check ("You have been blocked", a captcha)? Then remember the
    * site for a few hours and return what to tell the model; "" otherwise.
    */
+  /**
+   * Is the agent's tab waiting for something only you can do (scan a QR code with your phone, approve a
+   * sign-in, a passkey)? Asked once per page: after you hand back, the agent carries on from there.
+   */
+  async _personStep(g) {
+    const page = this.browser.active;
+    if (!page || page.isClosed?.()) return null;
+    const p = personStep({ ...(await evalIn(page, botCheckInPage, null)), url: page.url() });
+    if (!p || g.askedOn === pagePath(page.url())) return null;
+    g.askedOn = pagePath(page.url());
+    g.trace?.add("person-step", p);
+    return p;
+  }
+
+  /**
+   * Stuck, maybe on something only you can do: hand the browser to you with what's needed (twice per task at
+   * most) instead of failing. Your notification and "Your turn" bar come from the need_user takeover.
+   * -> true if handed over.
+   */
+  _handOver(g, why, ask) {
+    if ((g.handovers || 0) >= 2) return false;
+    g.handovers = (g.handovers || 0) + 1;
+    g.repeat = null;
+    g.tickedAt = (g.sigs || []).length - 1; // the loop check starts over once you hand back
+    g.trace?.add("handover", { why, ask });
+    this._log("info", `handing over to the user: ${why}`);
+    this.tasks.needUser(ask);
+    return true;
+  }
+
   async _botCheck(g) {
     const page = this.browser.active;
     if (!page || page.isClosed()) return "";

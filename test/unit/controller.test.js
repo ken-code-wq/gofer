@@ -364,12 +364,47 @@ test("long tasks check in every 40 steps (keep going / stop / don't ask again) a
   assert.equal(g.noCheckpoint, true);
   assert.equal(g.autoApprove, undefined, "risky steps still ask");
 
-  // the same few steps over and over: stopped, saying what it kept doing
+  // the same few steps over and over: first it hands the browser to you (the page may need you)...
   const sigs = Array.from({ length: 12 }, (_, i) => (i % 2 ? 'click_element|button "Okay"|' : 'type_into_field|textbox "Price"|10'));
-  g = goal({ done: [], sigs });
+  g = goal({ done: [], sigs: [...sigs] });
+  c.goal = g;
+  const running = c._goalLoop(g);
+  await sleep(50);
+  assert.equal(c.tasks.takeover.info()?.reason, "need_user");
+  assert.match(c.tasks.takeover.info().message, /round in circles.*hand back/);
+  assert.equal(g.handovers, 1);
+  g.cancelled = true;
+  c.tasks.takeover.cancel();
+  await running;
+  // ...and once it has asked you twice, it stops, saying what it kept doing
+  g = goal({ done: [], sigs, handovers: 2 });
   c.goal = g;
   await c._goalLoop(g);
   assert.equal(goals.at(-1).status, "failed");
   assert.match(goals.at(-1).summary, /round in circles: textbox "Price" 10 → button "Okay"/);
+  await c.close();
+});
+
+test("a page only you can pass (Google's QR-code check) hands the browser to you once, with what to do", async () => {
+  const browser = fakeBrowser();
+  const qr = "https://accounts.google.com/v3/signin/challenge/iap/qrcode";
+  let url = `${qr}?cid=16`;
+  browser.active = {
+    url: () => url,
+    isClosed: () => false,
+    evaluate: async () => ({ title: "Verify your info to continue", text: "Scan the QR code with your phone\nOr, type g.co/verify/GjGaKAkm into your mobile device's browser.\nTry another way", len: 300, frames: [] }),
+  };
+  const c = new Controller({ browser, decideFn: async () => ({}), executeFn: async () => ({ ok: true }), persist: false });
+  const g = { goal: "recover my old account", steps: [], done: [] };
+  const p = await c._personStep(g);
+  assert.match(p.ask, /QR code/);
+  url = `${qr}?cid=22`; // Google changes ?cid= every time round: still the same page, so it isn't asked again
+  assert.equal(await c._personStep(g), null);
+  assert.equal(c._handOver(g, "x", "Accounts.google.com needs you: scan the QR code, then hand back."), true);
+  assert.equal(c.tasks.takeover.info().reason, "need_user");
+  assert.match(c.tasks.takeover.info().message, /scan the QR code/);
+  c.tasks.takeover.cancel();
+  g.handovers = 2;
+  assert.equal(c._handOver(g, "x", "y"), false, "twice per task at most, then it can fail");
   await c.close();
 });
