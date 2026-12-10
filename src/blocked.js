@@ -107,6 +107,28 @@ export function namedIn(text, site) {
   return false;
 }
 
+// Steps only a person with their phone or key can do: Google's "Scan the QR code with your phone" device check,
+// "Check your phone" / "tap Yes" sign-in prompts, passkeys and security keys. No click on the page gets past them:
+// "Try another way" just goes round and comes back (that's how a Gmail recovery task clicked it six times and failed).
+const PERSON = [
+  [/\bscan (?:the|this) QR code\b|\bg\.co\/verify\//i, "scan the QR code on this page with your phone (or open the g.co/verify link on it)"],
+  [/\bcheck your (?:phone|device)\b|\btap (?:yes|the number)\b.{0,40}\b(?:phone|device|notification)\b|\bapprove (?:the |this )?sign[- ]?in\b.{0,40}\b(?:phone|device|app)\b/i, "approve the sign-in on your phone"],
+  [/\buse your passkey\b|\b(?:insert|touch|tap) your security key\b|\bverify with your passkey\b/i, "use your passkey or security key"],
+];
+
+/**
+ * { url, title, text, len } -> null, or { site, ask } when the page is waiting for something only the user can
+ * do with their phone or a key. Like block pages these are short: a help article about QR codes isn't one.
+ */
+export function personStep(info) {
+  if (!info) return null;
+  const site = siteKey(info.url || "");
+  const text = `${info.title || ""}\n${info.text || ""}`;
+  if (!site || (info.len ?? text.length) > 3000) return null;
+  for (const [re, ask] of PERSON) if (re.test(text)) return { site, ask };
+  return null;
+}
+
 /** What the agent is told while it's on a bot-check page. */
 export function blockNote({ site, kind, said }) {
   const what = said ? ` ("${said}")` : "";

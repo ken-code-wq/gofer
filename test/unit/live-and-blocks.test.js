@@ -11,7 +11,7 @@ import path from "node:path";
 process.env.VB_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "vb-live-"));
 const { BrowserManager } = await import("../../src/browser.js");
 const { LiveView } = await import("../../src/live.js");
-const { classifyBlock, noteBlocked, blockedSites, isBlocked, namedIn, blockNote, blockedHint, _reset } = await import("../../src/blocked.js");
+const { classifyBlock, personStep, noteBlocked, blockedSites, isBlocked, namedIn, blockNote, blockedHint, _reset } = await import("../../src/blocked.js");
 
 function fakePage(id, url = "https://example.com/") {
   return { id, closed: false, url: () => url, isClosed() { return this.closed; }, async bringToFront() {}, async title() { return `Title ${id}`; }, on() {} };
@@ -132,4 +132,14 @@ test("blocked sites are remembered for a few hours and skipped unless the reques
   assert.equal(namedIn("pizza near me", "yelp.com"), false);
   assert.match(blockNote({ site: "yelp.com", kind: "blocked", said: "You have been blocked" }), /web_search/);
   assert.match(blockNote({ site: "x.com", kind: "check" }), /need_user/);
+});
+
+test("steps only you can do with your phone or key are recognised; help articles aren't", () => {
+  const qr = { url: "https://accounts.google.com/v3/signin/challenge/iap/qrcode?x", title: "Verify your info to continue", text: "Scan the QR code with your phone\nOpen your Camera app, scan the code, and tap the link. Or, type g.co/verify/GjGaKAkm into your mobile device's browser.\nTry another way", len: 400 };
+  assert.match(personStep(qr).ask, /QR code/);
+  assert.equal(personStep(qr).site, "accounts.google.com");
+  assert.match(personStep({ url: "https://accounts.google.com/x", title: "2-Step Verification", text: "Check your phone\nGoogle sent a notification to your Pixel. Tap Yes on the notification to verify it's you.", len: 200 }).ask, /approve/);
+  assert.match(personStep({ url: "https://github.com/login", title: "Sign in", text: "Use your passkey to sign in", len: 100 }).ask, /passkey/);
+  assert.equal(personStep({ url: "https://accounts.google.com/x", title: "Verify it's you", text: "Enter recovery email address", len: 200 }), null, "a field the agent can fill");
+  assert.equal(personStep({ url: "https://blog.com/qr", title: "How to scan the QR code", text: "Scan the QR code with your phone. ".repeat(200), len: 7000 }), null);
 });
